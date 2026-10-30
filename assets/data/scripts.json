@@ -1,0 +1,99 @@
+[
+  {
+    "work": [
+      {
+        "kind": "Read",
+        "detail": "apps/web/src/keybindings.ts"
+      },
+      {
+        "kind": "Command",
+        "detail": "rg \"registerShortcut\" -n apps/web/src"
+      },
+      {
+        "kind": "Read",
+        "detail": "apps/web/src/components/Sidebar.tsx"
+      },
+      {
+        "kind": "Edit",
+        "detail": "apps/web/src/keybindings.ts"
+      },
+      {
+        "kind": "Edit",
+        "detail": "apps/web/src/components/Sidebar.tsx"
+      },
+      {
+        "kind": "Command",
+        "detail": "bun run typecheck"
+      }
+    ],
+    "reply": "Added the shortcuts. Navigation now goes through the same filtered list the sidebar renders, so hidden threads are skipped.\n\n## Changes\n\n- `keybindings.ts` registers `mod+arrowup` and `mod+arrowdown` as **global** shortcuts that also work while the composer is focused.\n- `Sidebar.tsx` exposes `visibleThreadIds` from the search filter, and the hook moves through that list.\n- The selected row scrolls into view with `block: \"nearest\"`.\n\n```ts\nexport const threadShortcuts = [\n  { keys: \"mod+arrowup\", run: () => moveSelection(-1) },\n  { keys: \"mod+arrowdown\", run: () => moveSelection(1) },\n] satisfies Shortcut[];\n```\n\nTypecheck passes. I didn't add tests yet; want me to cover the filtered case?",
+    "diffs": [
+      {
+        "path": "apps/web/src/keybindings.ts",
+        "body": "\n@@ -10,6 +10,13 @@ export const defaultShortcuts: Shortcut[] = [\n   { keys: \"mod+n\", run: () => createThread() },\n   { keys: \"mod+b\", run: () => toggleSidebar() },\n ];\n+\n+export const threadShortcuts = [\n+  { keys: \"mod+arrowup\", run: () => moveSelection(-1) },\n+  { keys: \"mod+arrowdown\", run: () => moveSelection(1) },\n+] satisfies Shortcut[];\n+\n+registerShortcuts(threadShortcuts, { global: true });\n"
+      },
+      {
+        "path": "apps/web/src/components/Sidebar.tsx",
+        "body": "\n@@ -71,9 +71,11 @@ export function Sidebar() {\n   const [query, setQuery] = useState(\"\");\n-  const threads = useThreads();\n+  const threads = useThreads();\n+  const visible = useMemo(() => filterThreads(threads, query), [threads, query]);\n+  useVisibleThreadIds(visible.map((t) => t.id));\n \n   return (\n     <aside className=\"flex w-64 flex-col border-r\">\n-      <ThreadList threads={threads} />\n+      <ThreadList threads={visible} />\n     </aside>\n   );\n"
+      }
+    ]
+  },
+  {
+    "work": [
+      {
+        "kind": "Command",
+        "detail": "git status --short"
+      },
+      {
+        "kind": "Read",
+        "detail": "src/main.odin"
+      },
+      {
+        "kind": "Read",
+        "detail": "src/chat.odin"
+      },
+      {
+        "kind": "Edit",
+        "detail": "src/chat.odin"
+      },
+      {
+        "kind": "Command",
+        "detail": "./build.sh"
+      }
+    ],
+    "reply": "I looked through `src/chat.odin` and made the change there. The timeline now measures every message first, then draws only the ones that intersect the viewport, so long threads stay cheap.\n\nA few notes:\n\n- Layouts are cached per message and keyed on **width** and **text length**, so streaming only re-lays out the message that is growing.\n- Scrolling eases toward a target and sticks to the bottom while new content arrives, unless you scroll up.\n- Work groups collapse automatically once the agent finishes.\n\n```odin\nif t.stick do t.scroll_target = max_scroll\nt.scroll += (t.scroll_target - t.scroll) * (1 - math.exp(-ui.dt * 18))\n```\n\nThe build is clean. Anything else you want me to tune?",
+    "diffs": [
+      {
+        "path": "src/chat.odin",
+        "body": "\n@@ -120,8 +120,14 @@ draw_timeline :: proc(t: ^Thread, r: rl.Rectangle) {\n     y := r.y + 28 - t.scroll\n     for m in t.messages {\n         h := msg_height(m, col_w)\n-        draw_message(m, col_x, y, col_w, h, r)\n+        if y + h > r.y - 50 && y < r.y + r.height + 50 {\n+            draw_message(m, col_x, y, col_w, h, r)\n+        }\n         y += h + GAP\n     }\n"
+      }
+    ]
+  },
+  {
+    "work": [
+      {
+        "kind": "Read",
+        "detail": "package.json"
+      },
+      {
+        "kind": "Command",
+        "detail": "bun run lint"
+      },
+      {
+        "kind": "Edit",
+        "detail": "src/lib/format.ts"
+      },
+      {
+        "kind": "Command",
+        "detail": "bun run test -- format"
+      }
+    ],
+    "reply": "Done. The lint failure came from `formatRelativeTime` returning `NaN m` for timestamps in the future, so I clamped negative deltas to **now**.\n\n```ts\nconst delta = Math.max(0, Date.now() - timestamp);\n```\n\nLint and the `format` tests pass.",
+    "diffs": [
+      {
+        "path": "src/lib/format.ts",
+        "body": "\n@@ -3,7 +3,7 @@\n export function formatRelativeTime(timestamp: number): string {\n-  const delta = Date.now() - timestamp;\n+  const delta = Math.max(0, Date.now() - timestamp);\n   if (delta < 60_000) return \"now\";\n   if (delta < 3_600_000) return Math.floor(delta / 60_000) + \"m\";\n   if (delta < 86_400_000) return Math.floor(delta / 3_600_000) + \"h\";\n"
+      }
+    ]
+  }
+]

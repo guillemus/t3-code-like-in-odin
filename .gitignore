@@ -2,3 +2,9 @@ build/
 .DS_Store
 *.dSYM/
 mise.local.toml
+*.dylib
+*.so
+*.dll
+*.exe
+*.pdb
+*.o

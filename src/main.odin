@@ -2,7 +2,6 @@ package app
 
 import "core:fmt"
 import "core:math"
-import "core:os"
 import "core:strconv"
 import "core:strings"
 import rl "vendor:raylib"
@@ -38,7 +37,16 @@ App :: struct {
 	script_next:  int,
 }
 
-app: App
+State :: struct {
+	app:         App,
+	ui:          UI_State,
+	fonts:       Fonts,
+	opts:        Opts,
+	busy_frames: int,
+}
+
+state: ^State
+app: ^App
 
 MODELS := [4]string{"Claude Opus 5.5", "Claude Sonnet 5.5", "Claude Haiku 5.5", "GPT-5.5 Codex"}
 
@@ -55,9 +63,11 @@ Opts :: struct {
 	search:     string,
 }
 
-parse_opts :: proc() -> Opts {
-	o := Opts{frames = 20, select_idx = -1}
-	args := os.args
+parse_opts :: proc(args: []string) -> Opts {
+	o := Opts {
+		frames     = 20,
+		select_idx = -1,
+	}
 	for i := 1; i < len(args); i += 1 {
 		a := args[i]
 		next := i + 1 < len(args) ? args[i + 1] : ""
@@ -98,7 +108,12 @@ draw_toast :: proc(main: rl.Rectangle) {
 	if len(app.toast_text) == 0 || age > 2.6 do return
 	a := f32(clamp(min(age / 0.15, (2.6 - age) / 0.3), 0, 1))
 	w := measure(app.toast_text, 13) + 36
-	r := rl.Rectangle{math.round(main.x + (main.width - w) / 2), HEADER_H + 14 - (1 - a) * 8, w, 36}
+	r := rl.Rectangle {
+		math.round(main.x + (main.width - w) / 2),
+		HEADER_H + 14 - (1 - a) * 8,
+		w,
+		36,
+	}
 	rounded(inset(r, -1), 10, rl.ColorAlpha(C_BORDER_HI, a))
 	rounded(r, 10, rl.ColorAlpha(C_CARD, a))
 	rl.DrawCircleV({r.x + 16, r.y + 18}, 3, rl.ColorAlpha(C_GREEN, a))
@@ -147,7 +162,12 @@ app_frame :: proc() {
 	zone_h := cl.card_h + 44
 	tl := rl.Rectangle{main.x, HEADER_H, main.width, main.height - HEADER_H - zone_h}
 	draw_timeline(t, tl)
-	card := rl.Rectangle{math.round(main.x + (main.width - cw) / 2), tl.y + tl.height + 4, cw, cl.card_h}
+	card := rl.Rectangle {
+		math.round(main.x + (main.width - cw) / 2),
+		tl.y + tl.height + 4,
+		cw,
+		cl.card_h,
+	}
 	draw_composer(t, cl, card)
 	draw_header(t, {main.x, 0, main.width, HEADER_H})
 	if sb_w > 0.5 do draw_sidebar({sb_w - app.sidebar_w, 0, app.sidebar_w, ui.sh})
@@ -159,13 +179,27 @@ app_frame :: proc() {
 	}
 }
 
-main :: proc() {
-	opts := parse_opts()
+bind_state :: proc(s: ^State) {
+	state = s
+	app = &s.app
+	ui = &s.ui
+	fonts = &s.fonts
+}
+
+@(export)
+app_init_window :: proc() {
 	rl.SetConfigFlags({.WINDOW_RESIZABLE, .WINDOW_HIGHDPI, .MSAA_4X_HINT, .VSYNC_HINT})
 	rl.SetTraceLogLevel(.WARNING)
 	rl.InitWindow(1400, 900, "T3 Code")
 	rl.SetWindowMinSize(900, 600)
 	rl.SetExitKey(.KEY_NULL)
+}
+
+@(export)
+app_init :: proc(args: []string) {
+	bind_state(new(State))
+	state.opts = parse_opts(args)
+	opts := &state.opts
 	ui.dpi = rl.GetWindowScaleDPI().x
 	fonts_init()
 	app.sidebar_w = 268
@@ -187,26 +221,60 @@ main :: proc() {
 	if len(opts.search) > 0 do tf_set(&app.search, opts.search)
 	if len(opts.typed) > 0 do tf_set(&app.composer.field, opts.typed)
 	if opts.model do app.composer.model_open = true
+}
 
-	for !rl.WindowShouldClose() {
-		free_all(context.temp_allocator)
-		ui_begin()
-		if ui.frame == 3 && len(opts.send) > 0 {
-			tf_set(&app.composer.field, opts.send)
-			composer_send(app.selected)
-		}
-		rl.BeginDrawing()
-		rl.ClearBackground(C_BG)
-		app_frame()
-		if len(opts.shot) > 0 && ui.frame >= opts.frames {
-			rlgl.DrawRenderBatchActive()
-			img := rl.LoadImageFromScreen()
-			rl.ExportImage(img, fmt.ctprintf("%s", opts.shot))
-			rl.EndDrawing()
-			break
-		}
-		rl.EndDrawing()
-		ui_end()
+@(export)
+app_update :: proc() -> bool {
+	opts := &state.opts
+	free_all(context.temp_allocator)
+	ui_begin()
+	if ui.frame == 3 && len(opts.send) > 0 {
+		tf_set(&app.composer.field, opts.send)
+		composer_send(app.selected)
 	}
+	rl.BeginDrawing()
+	rl.ClearBackground(C_BG)
+	app_frame()
+	if len(opts.shot) > 0 && ui.frame >= opts.frames {
+		rlgl.DrawRenderBatchActive()
+		img := rl.LoadImageFromScreen()
+		rl.ExportImage(img, fmt.ctprintf("%s", opts.shot))
+		rl.EndDrawing()
+		return false
+	}
+	rl.EndDrawing()
+	ui_end()
+	idle_wait()
+	return !rl.WindowShouldClose()
+}
+
+@(export)
+app_shutdown :: proc() {
+	fonts_reset()
+	free(state)
+}
+
+@(export)
+app_shutdown_window :: proc() {
 	rl.CloseWindow()
+}
+
+@(export)
+app_memory :: proc() -> rawptr {
+	return state
+}
+
+@(export)
+app_memory_size :: proc() -> int {
+	return size_of(State)
+}
+
+@(export)
+app_force_restart :: proc() -> bool {
+	return (rl.IsKeyDown(.LEFT_SUPER) || rl.IsKeyDown(.RIGHT_SUPER)) && rl.IsKeyPressed(.R)
+}
+
+@(export)
+app_hot_reloaded :: proc(mem: rawptr) {
+	bind_state((^State)(mem))
 }

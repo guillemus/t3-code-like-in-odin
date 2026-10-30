@@ -40,7 +40,7 @@ UI_State :: struct {
 	frame:             int,
 }
 
-ui: UI_State
+ui: ^UI_State
 
 ui_begin :: proc() {
 	ui.frame += 1
@@ -110,7 +110,12 @@ clip_begin :: proc(r: rl.Rectangle) {
 	ui.clipping = true
 	x := math.floor(r.x)
 	y := math.floor(r.y)
-	rl.BeginScissorMode(i32(x), i32(y), i32(math.ceil(r.x + r.width - x)), i32(math.ceil(r.y + r.height - y)))
+	rl.BeginScissorMode(
+		i32(x),
+		i32(y),
+		i32(math.ceil(r.x + r.width - x)),
+		i32(math.ceil(r.y + r.height - y)),
+	)
 }
 
 clip_end :: proc() {
@@ -162,11 +167,21 @@ vline :: proc(x, y1, y2: f32, c: rl.Color) {
 shadow :: proc(r: rl.Rectangle, radius: f32) {
 	for i in 1 ..= 6 {
 		d := f32(i) * 2
-		rounded({r.x - d * 0.5, r.y - d * 0.2, r.width + d, r.height + d}, radius + d * 0.5, {0, 0, 0, u8(22 - i * 3)})
+		rounded(
+			{r.x - d * 0.5, r.y - d * 0.2, r.width + d, r.height + d},
+			radius + d * 0.5,
+			{0, 0, 0, u8(22 - i * 3)},
+		)
 	}
 }
 
-ghost_button :: proc(r: rl.Rectangle, active := false, radius: f32 = 6) -> (hovered, pressed: bool) {
+ghost_button :: proc(
+	r: rl.Rectangle,
+	active := false,
+	radius: f32 = 6,
+) -> (
+	hovered, pressed: bool,
+) {
 	h := hover(r)
 	if active {
 		rounded(r, radius, C_SELECTED)
@@ -231,24 +246,53 @@ icon_x :: proc(c: rl.Vector2, s: f32, col: rl.Color, t: f32 = 1.5) {
 }
 
 icon_check :: proc(c: rl.Vector2, s: f32, col: rl.Color, t: f32 = 1.6) {
-	poly({{c.x - s * 0.4, c.y}, {c.x - s * 0.12, c.y + s * 0.3}, {c.x + s * 0.42, c.y - s * 0.32}}, t, col)
+	poly(
+		{{c.x - s * 0.4, c.y}, {c.x - s * 0.12, c.y + s * 0.3}, {c.x + s * 0.42, c.y - s * 0.32}},
+		t,
+		col,
+	)
 }
 
 icon_folder :: proc(c: rl.Vector2, s: f32, col: rl.Color, t: f32 = 1.3) {
 	w, h := s, s * 0.8
 	x0, y0 := c.x - w / 2, c.y - h / 2
-	poly({{x0, y0 + h}, {x0, y0}, {x0 + w * 0.38, y0}, {x0 + w * 0.5, y0 + h * 0.18}, {x0 + w, y0 + h * 0.18}, {x0 + w, y0 + h}}, t, col, true)
+	poly(
+		{
+			{x0, y0 + h},
+			{x0, y0},
+			{x0 + w * 0.38, y0},
+			{x0 + w * 0.5, y0 + h * 0.18},
+			{x0 + w, y0 + h * 0.18},
+			{x0 + w, y0 + h},
+		},
+		t,
+		col,
+		true,
+	)
 }
 
 icon_file :: proc(c: rl.Vector2, s: f32, col: rl.Color, t: f32 = 1.3) {
 	w, h := s * 0.74, s
 	x0, y0 := c.x - w / 2, c.y - h / 2
-	poly({{x0, y0}, {x0 + w * 0.6, y0}, {x0 + w, y0 + h * 0.32}, {x0 + w, y0 + h}, {x0, y0 + h}}, t, col, true)
+	poly(
+		{{x0, y0}, {x0 + w * 0.6, y0}, {x0 + w, y0 + h * 0.32}, {x0 + w, y0 + h}, {x0, y0 + h}},
+		t,
+		col,
+		true,
+	)
 }
 
 icon_send :: proc(c: rl.Vector2, s: f32, col: rl.Color, t: f32 = 2) {
 	rl.DrawLineEx({c.x, c.y + s * 0.45}, {c.x, c.y - s * 0.4}, t, col)
-	poly({{c.x - s * 0.38, c.y - s * 0.02}, {c.x, c.y - s * 0.42}, {c.x + s * 0.38, c.y - s * 0.02}}, t, col)
+	poly(
+		{
+			{c.x - s * 0.38, c.y - s * 0.02},
+			{c.x, c.y - s * 0.42},
+			{c.x + s * 0.38, c.y - s * 0.02},
+		},
+		t,
+		col,
+	)
 }
 
 ring :: proc(c: rl.Vector2, r, t: f32, col: rl.Color, a0: f32 = 0, a1: f32 = 360) {
@@ -284,14 +328,29 @@ icon_search :: proc(c: rl.Vector2, s: f32, col: rl.Color) {
 }
 
 icon_terminal :: proc(c: rl.Vector2, s: f32, col: rl.Color) {
-	poly({{c.x - s * 0.42, c.y - s * 0.3}, {c.x - s * 0.12, c.y}, {c.x - s * 0.42, c.y + s * 0.3}}, 1.4, col)
+	poly(
+		{{c.x - s * 0.42, c.y - s * 0.3}, {c.x - s * 0.12, c.y}, {c.x - s * 0.42, c.y + s * 0.3}},
+		1.4,
+		col,
+	)
 	rl.DrawLineEx({c.x + s * 0.02, c.y + s * 0.32}, {c.x + s * 0.45, c.y + s * 0.32}, 1.4, col)
 }
 
 icon_pencil :: proc(c: rl.Vector2, s: f32, col: rl.Color) {
 	a := rl.Vector2{c.x - s * 0.4, c.y + s * 0.4}
 	b := rl.Vector2{c.x + s * 0.3, c.y - s * 0.3}
-	poly({a, {a.x, a.y - s * 0.2}, {b.x - s * 0.07, b.y - s * 0.07}, {b.x + s * 0.13, b.y + s * 0.13}, {a.x + s * 0.2, a.y}}, 1.3, col, true)
+	poly(
+		{
+			a,
+			{a.x, a.y - s * 0.2},
+			{b.x - s * 0.07, b.y - s * 0.07},
+			{b.x + s * 0.13, b.y + s * 0.13},
+			{a.x + s * 0.2, a.y},
+		},
+		1.3,
+		col,
+		true,
+	)
 }
 
 icon_sidebar :: proc(c: rl.Vector2, s: f32, col: rl.Color) {

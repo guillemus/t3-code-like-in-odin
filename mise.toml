@@ -1,6 +1,33 @@
+[tools]
+watchexec = "2.5.1"
+
 [tasks.build]
-run = "mkdir -p build && odin build src -out:build/t3 -o:speed"
+run = "mkdir -p build && odin build src/main_release -out:build/t3 -o:speed"
 
 [tasks.run]
 depends = ["build"]
 run = "./build/t3"
+
+[tasks."build:hot-lib"]
+run = """
+mkdir -p build/hot
+odin build src -build-mode:dll -define:RAYLIB_SHARED=true -out:build/hot/app.tmp.dylib -debug
+mv build/hot/app.tmp.dylib build/hot/app.dylib
+"""
+
+[tasks."build:hot-host"]
+run = "mkdir -p build/hot && odin build src/main_hot_reload -out:build/hot/t3-dev -debug"
+
+[tasks.dev]
+description = "Run with hot reload: edits in src/ are rebuilt and swapped in live"
+depends = ["build:hot-lib", "build:hot-host"]
+run = """
+rm -f build/hot/app_*.dylib
+watchexec -w src -e odin -i 'src/main_*/**' --postpone -q -- mise run build:hot-lib &
+trap 'kill $! 2>/dev/null' EXIT
+./build/hot/t3-dev
+"""
+
+[tasks.fmt]
+description = "Format all Odin sources"
+run = "odinfmt -w src"

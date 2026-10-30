@@ -163,7 +163,13 @@ draw_sidebar :: proc(r: rl.Rectangle) {
 				tw := measure(time_s, 11.5)
 				draw_text_right(time_s, tr.x + tr.width - 10, tm, 11.5, C_FAINT)
 				avail := tr.width - 40 - tw - 16
-				draw_text(truncate(t.title, 13, avail), tr.x + 39, tm, 13, sel ? C_TEXT : thv ? C_TEXT : C_TEXT_DIM)
+				draw_text(
+					truncate(t.title, 13, avail),
+					tr.x + 39,
+					tm,
+					13,
+					sel ? C_TEXT : thv ? C_TEXT : C_TEXT_DIM,
+				)
 				if thv do ui.cursor = .POINTING_HAND
 				if thv && ui.pressed do select_thread(t)
 				cy += 30
@@ -174,7 +180,14 @@ draw_sidebar :: proc(r: rl.Rectangle) {
 	clip_end()
 	if app.sb_scroll > 0 {
 		top := rl.Color{C_SIDEBAR.r, C_SIDEBAR.g, C_SIDEBAR.b, 0}
-		rl.DrawRectangleGradientV(i32(list.x), i32(list.y), i32(list.width - 1), 14, C_SIDEBAR, top)
+		rl.DrawRectangleGradientV(
+			i32(list.x),
+			i32(list.y),
+			i32(list.width - 1),
+			14,
+			C_SIDEBAR,
+			top,
+		)
 	}
 
 	fy := r.y + r.height - foot_h

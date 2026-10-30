@@ -6,6 +6,6 @@
 	"enable_snippets": true,
 	"profile": "default",
 	"profiles": [
-		{ "name": "default", "checker_path": ["src"] }
+		{ "name": "default", "checker_path": ["src/main_release", "src/main_hot_reload"] }
 	]
 }

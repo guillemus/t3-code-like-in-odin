@@ -28,24 +28,28 @@ FONT_FILES := [3]string{"ui.ttf", "mono.ttf", "mono-bold.ttf"}
 FONT_K := [3]f32{1.193, 1.32, 1.32}
 EXTRA_RUNES :: "−…·→←↑↓•✓—–’‘“”×⌘⇧⌥●▸▾"
 
-font_cache: map[Font_Key]^Font_Entry
-font_runes: [dynamic]rune
-font_dir: string
+Fonts :: struct {
+	cache: map[Font_Key]^Font_Entry,
+	runes: [dynamic]rune,
+	dir:   string,
+}
+
+fonts: ^Fonts
 
 fonts_init :: proc() {
-	for r in 32 ..= 126 do append(&font_runes, rune(r))
-	for r in EXTRA_RUNES do append(&font_runes, r)
+	for r in 32 ..= 126 do append(&fonts.runes, rune(r))
+	for r in EXTRA_RUNES do append(&fonts.runes, r)
 	dir := fmt.tprintf("%s../assets/fonts/", rl.GetApplicationDirectory())
 	if !rl.FileExists(fmt.ctprintf("%sui.ttf", dir)) do dir = "assets/fonts/"
-	font_dir = strings.clone(dir)
+	fonts.dir = strings.clone(dir)
 }
 
 fonts_reset :: proc() {
-	for _, e in font_cache {
+	for _, e in fonts.cache {
 		rl.UnloadFont(e.font)
 		free(e)
 	}
-	clear(&font_cache)
+	clear(&fonts.cache)
 }
 
 font_file :: proc(kind: Font_Kind) -> u8 {
@@ -63,16 +67,16 @@ font_file :: proc(kind: Font_Kind) -> u8 {
 get_font :: proc(kind: Font_Kind, size: f32) -> ^Font_Entry {
 	file := font_file(kind)
 	key := Font_Key{file, i32(math.round(size * FONT_K[file] * ui.dpi))}
-	if e, ok := font_cache[key]; ok do return e
+	if e, ok := fonts.cache[key]; ok do return e
 	e := new(Font_Entry)
-	path := fmt.ctprintf("%s%s", font_dir, FONT_FILES[file])
-	e.font = rl.LoadFontEx(path, key.px, raw_data(font_runes), i32(len(font_runes)))
+	path := fmt.ctprintf("%s%s", fonts.dir, FONT_FILES[file])
+	e.font = rl.LoadFontEx(path, key.px, raw_data(fonts.runes), i32(len(fonts.runes)))
 	rl.SetTextureFilter(e.font.texture, .BILINEAR)
 	for i in 0 ..< 128 do e.ascii[i] = rl.GetGlyphIndex(e.font, rune(i))
 	hi := e.ascii['H']
 	e.cap_mid = f32(e.font.glyphs[hi].offsetY) + e.font.recs[hi].height * 0.5
 	if file == 0 do e.track = size * 0.012 * ui.dpi
-	font_cache[key] = e
+	fonts.cache[key] = e
 	return e
 }
 
@@ -109,8 +113,18 @@ draw_text :: proc(s: string, x, cy, size: f32, color: rl.Color, kind := Font_Kin
 		if r > ' ' {
 			g := e.font.glyphs[idx]
 			rec := e.font.recs[idx]
-			src := rl.Rectangle{rec.x - pad, rec.y - pad, rec.width + 2 * pad, rec.height + 2 * pad}
-			dst := rl.Rectangle{snap(px + (f32(g.offsetX) - pad) * inv), top + (f32(g.offsetY) - pad) * inv, src.width * inv, src.height * inv}
+			src := rl.Rectangle {
+				rec.x - pad,
+				rec.y - pad,
+				rec.width + 2 * pad,
+				rec.height + 2 * pad,
+			}
+			dst := rl.Rectangle {
+				snap(px + (f32(g.offsetX) - pad) * inv),
+				top + (f32(g.offsetY) - pad) * inv,
+				src.width * inv,
+				src.height * inv,
+			}
 			rl.DrawTexturePro(e.font.texture, src, dst, {}, 0, color)
 			if kind == .UI_Bold {
 				dst.x += inv
@@ -122,7 +136,12 @@ draw_text :: proc(s: string, x, cy, size: f32, color: rl.Color, kind := Font_Kin
 	return px
 }
 
-draw_text_right :: proc(s: string, right, cy, size: f32, color: rl.Color, kind := Font_Kind.UI) -> f32 {
+draw_text_right :: proc(
+	s: string,
+	right, cy, size: f32,
+	color: rl.Color,
+	kind := Font_Kind.UI,
+) -> f32 {
 	x := right - measure(s, size, kind)
 	draw_text(s, x, cy, size, color, kind)
 	return x
