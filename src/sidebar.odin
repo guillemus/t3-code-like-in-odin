@@ -32,15 +32,7 @@ draw_search :: proc(r: rl.Rectangle) {
 	box(r, 8, C_BG, focused ? C_BORDER_HI : C_BORDER)
 	cy := r.y + r.height / 2
 	icon_search({r.x + 15, cy}, 11, C_MUTED)
-	text := tf_text(f)
-	tr := rl.Rectangle{r.x + 28, r.y, r.width - 36 - (len(text) > 0 ? 18 : 0), r.height}
-	lines := make([]Line, 1, context.temp_allocator)
-	lines[0] = {0, len(text)}
-	cx := measure(text[:f.cursor], 13)
-	if cx - f.scroll_x > tr.width - 2 do f.scroll_x = cx - tr.width + 2
-	if cx - f.scroll_x < 0 do f.scroll_x = cx
-	origin := rl.Vector2{tr.x - f.scroll_x, r.y + (r.height - 20) / 2}
-	if len(text) > 0 {
+	if len(f.buf) > 0 {
 		xr := rl.Rectangle{r.x + r.width - 26, cy - 9, 18, 18}
 		xh, xp := ghost_button(xr, false, 9)
 		icon_x({xr.x + 9, cy}, 7, xh ? C_TEXT : C_MUTED)
@@ -49,6 +41,14 @@ draw_search :: proc(r: rl.Rectangle) {
 			ui.pressed = false
 		}
 	}
+	text := tf_text(f)
+	tr := rl.Rectangle{r.x + 28, r.y, r.width - 36 - (len(text) > 0 ? 18 : 0), r.height}
+	lines := make([]Line, 1, context.temp_allocator)
+	lines[0] = {0, len(text)}
+	cx := measure(text[:f.cursor], 13)
+	if cx - f.scroll_x > tr.width - 2 do f.scroll_x = cx - tr.width + 2
+	if cx - f.scroll_x < 0 do f.scroll_x = cx
+	origin := rl.Vector2{tr.x - f.scroll_x, r.y + (r.height - 20) / 2}
 	tf_mouse(f, {r.x, r.y, tr.x + tr.width - r.x, r.height}, lines, origin, 20, 13, .UI)
 	if len(text) == 0 do draw_text("Search threads", tr.x, cy, 13, C_FAINT)
 	clip_begin({tr.x - 1, r.y, tr.width + 3, r.height})
