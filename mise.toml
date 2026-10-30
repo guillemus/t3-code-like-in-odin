@@ -1,0 +1,6 @@
+[tasks.build]
+run = "mkdir -p build && odin build src -out:build/t3 -o:speed"
+
+[tasks.run]
+depends = ["build"]
+run = "./build/t3"
