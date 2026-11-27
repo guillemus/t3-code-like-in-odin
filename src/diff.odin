@@ -1,191 +1,187 @@
-package app
+package t3
 
 import "core:fmt"
 import "core:path/slashpath"
-import "core:strings"
-import rl "vendor:raylib"
+import "libs:dui"
 
-DIFF_LH :: 19.0
+DIFF_LH :: 19
 
-hunk_num :: proc(ln: string, sign: u8) -> int {
-	i := strings.index_byte(ln, sign)
-	if i < 0 do return 1
-	i += 1
-	n := 0
-	for i < len(ln) && ln[i] >= '0' && ln[i] <= '9' {
-		n = n * 10 + int(ln[i] - '0')
-		i += 1
-	}
-	return n
-}
-
-parse_diff :: proc(path, body: string) -> ^Diff_File {
-	f := new(Diff_File)
-	f.path = path
-	old_no, new_no := 0, 0
-	rest := strings.trim(body, "\n")
-	for ln in strings.split_lines_iterator(&rest) {
-		if strings.has_prefix(ln, "@@") {
-			old_no = hunk_num(ln, '-')
-			new_no = hunk_num(ln, '+')
-			append(&f.lines, Diff_Line{.Hunk, 0, 0, ln})
-			continue
-		}
-		c: u8 = len(ln) > 0 ? ln[0] : ' '
-		txt := len(ln) > 0 ? ln[1:] : ""
-		switch c {
-		case '+':
-			append(&f.lines, Diff_Line{.Add, 0, new_no, txt})
-			new_no += 1
-			f.adds += 1
-		case '-':
-			append(&f.lines, Diff_Line{.Del, old_no, 0, txt})
-			old_no += 1
-			f.dels += 1
-		case:
-			append(&f.lines, Diff_Line{.Ctx, old_no, new_no, txt})
-			old_no += 1
-			new_no += 1
-		}
-	}
-	return f
-}
-
-draw_diff_panel :: proc(t: ^Thread, r: rl.Rectangle) {
-	fill(r, C_SIDEBAR)
-	vline(r.x, r.y, r.y + r.height, C_BORDER)
-	cy := r.y + HEADER_H / 2
-	x := draw_text("Changes", r.x + 18, cy, 14, C_TEXT, .UI_Bold)
-	adds, dels := diff_totals(t)
-	if len(t.diffs) > 0 {
-		x = draw_text(plural(len(t.diffs), "file"), x + 10, cy, 12.5, C_MUTED)
-		x = draw_text(fmt.tprintf("+%d", adds), x + 10, cy, 12, C_GREEN, .Mono)
-		draw_text(fmt.tprintf("−%d", dels), x + 6, cy, 12, C_RED, .Mono)
-	}
-	cb := rl.Rectangle{r.x + r.width - 40, cy - 14, 28, 28}
-	ch, cp := ghost_button(cb)
-	icon_x({cb.x + 14, cy}, 9, ch ? C_TEXT : C_MUTED)
-	if cp do app.diff_open = false
-	hline(r.x, r.x + r.width, r.y + HEADER_H - 1, C_BORDER)
-
-	if len(t.diffs) == 0 {
-		mid := r.y + r.height * 0.45
-		draw_text_center("No changes yet", r.x + r.width / 2, mid, 14, C_TEXT_DIM)
-		draw_text_center(
-			"Edits made by the agent will show up here.",
-			r.x + r.width / 2,
-			mid + 24,
-			12.5,
-			C_MUTED,
-		)
-		return
+draw_diff_line :: proc(ui: ^dui.Context, l: Diff_Line, idx: int) {
+	fill: dui.Color
+	bar: dui.Color
+	sign := " "
+	sign_color := C_FAINT
+	text_color := C_CODE_TEXT
+	switch l.kind {
+	case .Add:
+		fill, bar, sign, sign_color, text_color = C_ADD_BG, C_GREEN, "+", C_GREEN, C_TEXT
+	case .Del:
+		fill, bar, sign, sign_color, text_color = C_DEL_BG, C_RED, "-", C_RED, C_TEXT
+	case .Hunk:
+		fill = C_HUNK_BG
+	case .Ctx:
 	}
 
-	t.diff_sel = clamp(t.diff_sel, 0, len(t.diffs) - 1)
-	y := r.y + HEADER_H + 6
-	for d, i in t.diffs {
-		if i >= 8 do break
-		row := rl.Rectangle{r.x + 8, y, r.width - 16, 30}
-		sel := i == t.diff_sel
-		h, p := ghost_button(row, sel, 7)
-		mid := row.y + 15
-		icon_file({row.x + 16, mid}, 12, C_MUTED)
-		ax := draw_text_right(
-			fmt.tprintf("−%d", d.dels),
-			row.x + row.width - 10,
-			mid,
-			11.5,
-			C_RED,
-			.Mono,
-		)
-		ax = draw_text_right(fmt.tprintf("+%d", d.adds), ax - 6, mid, 11.5, C_GREEN, .Mono)
-		name := slashpath.base(d.path)
-		dir := slashpath.dir(d.path, context.temp_allocator)
-		nx := draw_text(
-			truncate(name, 13, ax - row.x - 50),
-			row.x + 30,
-			mid,
-			13,
-			sel || h ? C_TEXT : C_TEXT_DIM,
-		)
-		avail := ax - nx - 18
-		if avail > 30 do draw_text(truncate(dir, 12, avail), nx + 8, mid, 12, C_FAINT)
-		if p {
-			t.diff_sel = i
-			t.diff_scroll = 0
-		}
-		y += 30
-	}
-	y += 6
-	hline(r.x, r.x + r.width, y, C_BORDER)
-	f := t.diffs[t.diff_sel]
-	fh := rl.Rectangle{r.x + 1, y + 1, r.width - 1, 32}
-	fill(fh, C_CARD)
-	draw_text(
-		truncate(f.path, 12, r.width - 32, .Mono),
-		r.x + 16,
-		fh.y + 16,
-		12,
-		C_TEXT_DIM,
-		.Mono,
-	)
-	y += 33
-	hline(r.x, r.x + r.width, y, C_BORDER)
-	y += 1
-
-	view := rl.Rectangle{r.x + 1, y, r.width - 1, r.y + r.height - y}
-	fill(view, C_BG)
-	content := f32(len(f.lines)) * DIFF_LH + 16
-	max_s := max(0, content - view.height)
-	if hover(view) && ui.wheel.y != 0 do t.diff_scroll -= ui.wheel.y * SCROLL_SPEED
-	t.diff_scroll = clamp(t.diff_scroll, 0, max_s)
-	clip_begin(view)
-	gut: f32 = 78
-	first := max(0, int(t.diff_scroll / DIFF_LH) - 1)
-	for i in first ..< len(f.lines) {
-		ly := view.y + 8 + f32(i) * DIFF_LH - t.diff_scroll
-		if ly > view.y + view.height do break
-		l := f.lines[i]
-		row := rl.Rectangle{view.x, ly, view.width, DIFF_LH}
-		mid := ly + DIFF_LH / 2
-		sign := " "
-		col := C_CODE_TEXT
-		switch l.kind {
-		case .Add:
-			fill(row, C_ADD_BG)
-			fill({row.x, row.y, 2, row.height}, C_GREEN)
-			sign = "+"
-			col = C_TEXT
-		case .Del:
-			fill(row, C_DEL_BG)
-			fill({row.x, row.y, 2, row.height}, C_RED)
-			sign = "-"
-			col = C_TEXT
-		case .Hunk:
-			fill(row, C_HUNK_BG)
-			draw_text(
-				truncate(l.text, 11.5, view.width - 24, .Mono),
-				view.x + 12,
-				mid,
-				11.5,
-				C_MUTED,
-				.Mono,
+	if dui.row(
+		ui,
+		{key = u64(idx) + 1, width = dui.grow(), height = dui.fixed(DIFF_LH), align = .Center, fill = fill},
+	) {
+		dui.leaf(ui, {width = dui.fixed(2), height = dui.grow(), fill = bar})
+		if l.kind == .Hunk {
+			dui.gap(ui, 10)
+			dui.text(
+				ui,
+				l.text,
+				{size = 11.5, mono = true, color = C_MUTED, nowrap = true, ellipsis = true, width = dui.grow()},
 			)
-			continue
-		case .Ctx:
+			return
 		}
-		if l.old_no > 0 do draw_text_right(fmt.tprintf("%d", l.old_no), view.x + 32, mid, 11, C_FAINT, .Mono)
-		if l.new_no > 0 do draw_text_right(fmt.tprintf("%d", l.new_no), view.x + 64, mid, 11, C_FAINT, .Mono)
-		sc := l.kind == .Add ? C_GREEN : l.kind == .Del ? C_RED : C_FAINT
-		draw_text(sign, view.x + gut - 8, mid, 12, sc, .Mono)
-		draw_text(
-			truncate(l.text, 12, view.width - gut - 14, .Mono),
-			view.x + gut + 4,
-			mid,
-			12,
-			col,
-			.Mono,
+		old_no := l.old_no > 0 ? fmt.tprintf("%d", l.old_no) : ""
+		new_no := l.new_no > 0 ? fmt.tprintf("%d", l.new_no) : ""
+		dui.text(
+			ui,
+			old_no,
+			{size = 11, mono = true, color = C_FAINT, nowrap = true, align = .End, width = dui.fixed(30)},
+		)
+		dui.text(
+			ui,
+			new_no,
+			{size = 11, mono = true, color = C_FAINT, nowrap = true, align = .End, width = dui.fixed(32)},
+		)
+		dui.gap(ui, 8)
+		dui.text(ui, sign, {size = 12, mono = true, color = sign_color, width = dui.fixed(12)})
+		dui.text(
+			ui,
+			l.text,
+			{size = 12, mono = true, color = text_color, nowrap = true, ellipsis = true, width = dui.grow()},
 		)
 	}
-	clip_end()
+}
+
+draw_diff_panel :: proc(ui: ^dui.Context, s: ^State, t: ^Thread) {
+	open := dui.tween(ui, s.diff_open ? f32(1) : 0, {duration = 0.22, ease = dui.EASE_OUT})
+	if open < 0.005 do return
+
+	diff_w: f32 = s.narrow ? ui.size.x : DIFF_W
+	if dui.row(ui, {width = dui.fixed(f32(int(diff_w * open + 0.5))), height = dui.grow(), clip = true}) {
+		dui.leaf(ui, {width = dui.fixed(1), height = dui.grow(), fill = C_BORDER})
+		if dui.column(
+			ui,
+			{width = dui.fixed(diff_w - 1), height = dui.grow(), fill = C_SIDEBAR, role = .Group, label = "Changes"},
+		) {
+			adds, dels := diff_totals(t)
+			if dui.row(
+				ui,
+				{
+					width = dui.grow(),
+					height = dui.fixed(HEADER_H),
+					align = .Center,
+					gap = 10,
+					padding = {18, 0, 12, 0},
+				},
+			) {
+				dui.text(ui, "Changes", {size = 14, weight = .Bold, role = .Heading})
+				if len(t.diffs) > 0 {
+					dui.text(ui, plural(len(t.diffs), "file"), {size = 12.5, color = C_MUTED, nowrap = true})
+					dui.text(ui, fmt.tprintf("+%d", adds), {size = 12, mono = true, color = C_GREEN, nowrap = true})
+					dui.text(ui, fmt.tprintf("−%d", dels), {size = 12, mono = true, color = C_RED, nowrap = true})
+				}
+				dui.spacer(ui)
+				if icon_button_builtin(ui, .Close, "Close changes", 28) {
+					s.diff_open = false
+				}
+			}
+			dui.divider(ui)
+
+			if len(t.diffs) == 0 {
+				if dui.column(
+					ui,
+					{width = dui.grow(), height = dui.grow(), align = .Center, justify = .Center, gap = 8},
+				) {
+					dui.text(ui, "No changes yet", {size = 14, color = C_TEXT_DIM})
+					dui.text(ui, "Edits made by the agent will show up here.", {size = 12.5, color = C_MUTED})
+				}
+				return
+			}
+
+			t.diff_sel = clamp(t.diff_sel, 0, len(t.diffs) - 1)
+			if dui.column(ui, {width = dui.grow(), padding = {8, 6, 8, 6}}) {
+				for d, idx in t.diffs {
+					if idx >= 8 do break
+
+					selected := idx == t.diff_sel
+					box := button_box(d.path, selected, true, u64(idx) + 1)
+					box.width = dui.grow()
+					box.gap = 8
+					box.radius = 7
+					if dui.box(ui, box) {
+						hovered := dui.here(ui).hovered
+						glyph(ui, .File, 12, C_MUTED)
+						dui.text(
+							ui,
+							slashpath.base(d.path),
+							{size = 13, color = selected || hovered ? C_TEXT : C_TEXT_DIM, nowrap = true},
+						)
+						dui.text(
+							ui,
+							slashpath.dir(d.path, context.temp_allocator),
+							{size = 12, color = C_FAINT, nowrap = true, ellipsis = true, width = dui.grow()},
+						)
+						dui.text(
+							ui,
+							fmt.tprintf("+%d", d.adds),
+							{size = 11.5, mono = true, color = C_GREEN, nowrap = true},
+						)
+						dui.text(
+							ui,
+							fmt.tprintf("−%d", d.dels),
+							{size = 11.5, mono = true, color = C_RED, nowrap = true},
+						)
+					}
+					if dui.interact(ui, ui.last_id).clicked {
+						t.diff_sel = idx
+					}
+				}
+			}
+			dui.divider(ui)
+
+			f := t.diffs[t.diff_sel]
+			if dui.row(
+				ui,
+				{
+					width = dui.grow(),
+					height = dui.fixed(32),
+					align = .Center,
+					padding = {16, 0, 16, 0},
+					fill = C_CARD,
+				},
+			) {
+				dui.text(
+					ui,
+					f.path,
+					{size = 12, mono = true, color = C_TEXT_DIM, nowrap = true, ellipsis = true, width = dui.grow()},
+				)
+			}
+			dui.divider(ui)
+
+			if dui.scroll(
+				ui,
+				{
+					key = u64(uintptr(f)),
+					width = dui.grow(),
+					height = dui.grow(),
+					padding = {0, 8, 0, 8},
+					fill = C_BG,
+					role = .Scroll_Area,
+					label = "Diff",
+				},
+			) {
+				if dui.column(ui, {width = dui.grow(), select_text = true}) {
+					for l, idx in f.lines {
+						draw_diff_line(ui, l, idx)
+					}
+				}
+			}
+		}
+	}
 }

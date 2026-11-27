@@ -1,280 +1,257 @@
-package app
+package t3
 
 import "core:fmt"
-import "core:math"
-import "core:strconv"
+import "core:os"
 import "core:strings"
-import rl "vendor:raylib"
-import "vendor:raylib/rlgl"
+import "libs:dui"
 
-HEADER_H :: 52.0
-COL_MAX :: 768.0
-DIFF_W :: 460.0
+C_BG :: dui.Color{0x0B, 0x0B, 0x0C, 255}
+C_SIDEBAR :: dui.Color{0x11, 0x11, 0x13, 255}
+C_CARD :: dui.Color{0x18, 0x18, 0x1B, 255}
+C_BORDER :: dui.Color{0x27, 0x27, 0x2A, 255}
+C_BORDER_HI :: dui.Color{0x3A, 0x3A, 0x41, 255}
+C_HOVER :: dui.Color{0x1C, 0x1C, 0x20, 255}
+C_SELECTED :: dui.Color{0x23, 0x23, 0x28, 255}
+C_CODE_BG :: dui.Color{0x10, 0x10, 0x12, 255}
+C_INLINE_CODE :: dui.Color{0x24, 0x24, 0x2A, 255}
+C_CODE_TEXT :: dui.Color{0xD8, 0xD8, 0xE0, 255}
+C_TEXT :: dui.Color{0xED, 0xED, 0xEF, 255}
+C_TEXT_DIM :: dui.Color{0xB4, 0xB4, 0xBC, 255}
+C_MUTED :: dui.Color{0x8B, 0x8B, 0x93, 255}
+C_FAINT :: dui.Color{0x5C, 0x5C, 0x66, 255}
+C_ACCENT :: dui.Color{0x7C, 0x8C, 0xFF, 255}
+C_GREEN :: dui.Color{0x3F, 0xB9, 0x50, 255}
+C_RED :: dui.Color{0xF8, 0x51, 0x49, 255}
+C_AMBER :: dui.Color{0xD2, 0x99, 0x22, 255}
+C_ADD_BG :: dui.Color{0x3F, 0xB9, 0x50, 30}
+C_DEL_BG :: dui.Color{0xF8, 0x51, 0x49, 30}
+C_HUNK_BG :: dui.Color{0x7C, 0x8C, 0xFF, 22}
 
-Composer :: struct {
-	field:       Text_Field,
-	model:       int,
-	plan:        bool,
-	full_access: bool,
-	worktree:    bool,
-	model_open:  bool,
-	model_btn:   rl.Rectangle,
-}
+HEADER_H :: 52
+COL_MAX :: 768
+DIFF_W :: 460
+SIDEBAR_MIN :: 200
+SIDEBAR_MAX :: 420
+NARROW_W :: 720
 
-App :: struct {
-	projects:     [dynamic]^Project,
-	selected:     ^Thread,
-	sidebar_w:    f32,
-	sidebar_open: bool,
-	sidebar_anim: f32,
-	diff_open:    bool,
-	diff_anim:    f32,
-	search:       Text_Field,
-	composer:     Composer,
-	sb_scroll:    f32,
-	toast_text:   string,
-	toast_t:      f64,
-	script_next:  int,
-}
+MODELS := [?]string{"Claude Opus 5.5", "Claude Sonnet 5.5", "Claude Haiku 5.5", "GPT-5.5 Codex"}
 
 State :: struct {
-	app:         App,
-	ui:          UI_State,
-	fonts:       Fonts,
-	opts:        Opts,
-	busy_frames: int,
+	projects:       [dynamic]^Project,
+	selected:       ^Thread,
+	scripts:        []Script,
+	script_next:    int,
+	sidebar_w:      f32,
+	sidebar_open:   bool,
+	narrow:         bool,
+	resizing:       bool,
+	resize_grab:    f32,
+	diff_open:      bool,
+	search:         strings.Builder,
+	search_id:      dui.Id,
+	composer:       strings.Builder,
+	composer_id:    dui.Id,
+	focus_composer: bool,
+	model:          int,
+	plan:           bool,
+	full_access:    bool,
+	worktree:       bool,
+	toast:          string,
+	toast_at:       f64,
 }
 
-state: ^State
-app: ^App
-
-MODELS := [4]string{"Claude Opus 5.5", "Claude Sonnet 5.5", "Claude Haiku 5.5", "GPT-5.5 Codex"}
-
-Opts :: struct {
-	shot:       string,
-	frames:     int,
-	send:       string,
-	typed:      string,
-	select_idx: int,
-	diff:       bool,
-	nosidebar:  bool,
-	model:      bool,
-	new_thread: bool,
-	search:     string,
+toast :: proc(ui: ^dui.Context, s: ^State, text: string) {
+	delete(s.toast)
+	s.toast = strings.clone(text)
+	s.toast_at = ui.time
 }
 
-parse_opts :: proc(args: []string) -> Opts {
-	o := Opts {
-		frames     = 20,
-		select_idx = -1,
+button_box :: proc(label: string, active := false, ghost := false, key: u64 = 0) -> dui.Box {
+	fill := C_CARD
+	border := C_BORDER
+	if active {
+		fill = C_SELECTED
+		border = C_BORDER_HI
 	}
-	for i := 1; i < len(args); i += 1 {
-		a := args[i]
-		next := i + 1 < len(args) ? args[i + 1] : ""
-		switch a {
-		case "--shot":
-			o.shot = next; i += 1
-		case "--frames":
-			o.frames, _ = strconv.parse_int(next); i += 1
-		case "--send":
-			o.send = next; i += 1
-		case "--type":
-			o.typed = next; i += 1
-		case "--select":
-			o.select_idx, _ = strconv.parse_int(next); i += 1
-		case "--search":
-			o.search = next; i += 1
-		case "--diff":
-			o.diff = true
-		case "--nosidebar":
-			o.nosidebar = true
-		case "--model":
-			o.model = true
-		case "--new":
-			o.new_thread = true
+	if ghost {
+		border = {}
+		if !active {
+			fill = {}
 		}
 	}
-	return o
-}
-
-toast :: proc(s: string) {
-	delete(app.toast_text)
-	app.toast_text = strings.clone(s)
-	app.toast_t = ui.time
-}
-
-draw_toast :: proc(main: rl.Rectangle) {
-	age := ui.time - app.toast_t
-	if len(app.toast_text) == 0 || age > 2.6 do return
-	a := f32(clamp(min(age / 0.15, (2.6 - age) / 0.3), 0, 1))
-	w := measure(app.toast_text, 13) + 36
-	r := rl.Rectangle {
-		math.round(main.x + (main.width - w) / 2),
-		HEADER_H + 14 - (1 - a) * 8,
-		w,
-		36,
-	}
-	rounded(inset(r, -1), 10, rl.ColorAlpha(C_BORDER_HI, a))
-	rounded(r, 10, rl.ColorAlpha(C_CARD, a))
-	rl.DrawCircleV({r.x + 16, r.y + 18}, 3, rl.ColorAlpha(C_GREEN, a))
-	draw_text(app.toast_text, r.x + 26, r.y + 18, 13, rl.ColorAlpha(C_TEXT, a))
-}
-
-handle_shortcuts :: proc() {
-	if ui.cmd && rl.IsKeyPressed(.N) do new_thread(app.selected.project)
-	if ui.cmd && rl.IsKeyPressed(.B) do app.sidebar_open = !app.sidebar_open
-	if ui.cmd && rl.IsKeyPressed(.D) do app.diff_open = !app.diff_open
-	if ui.cmd && rl.IsKeyPressed(.K) {
-		app.sidebar_open = true
-		ui.focus = &app.search
-		app.search.anchor = 0
-		app.search.cursor = len(app.search.buf)
-	}
-	if rl.IsKeyPressed(.ESCAPE) {
-		if app.composer.model_open do app.composer.model_open = false
-		else if ui.focus == &app.search && len(app.search.buf) > 0 do tf_set(&app.search, "")
-		else do ui.focus = nil
-	}
-	if ui.focus == nil && len(ui.chars) > 0 do ui.focus = &app.composer.field
-}
-
-app_frame :: proc() {
-	handle_shortcuts()
-	update_sims()
-	approach(&app.sidebar_anim, app.sidebar_open ? 1 : 0, 16)
-	approach(&app.diff_anim, app.diff_open ? 1 : 0, 16)
-
-	t := app.selected
-	sb_w := math.round(app.sidebar_w * ease(app.sidebar_anim))
-	df_w := math.round(DIFF_W * ease(app.diff_anim))
-	main := rl.Rectangle{sb_w, 0, ui.sw - sb_w - df_w, ui.sh}
-	cw := math.round(min(COL_MAX, main.width - 48))
-
-	if ui.focus == &app.composer.field {
-		if tf_keys(&app.composer.field, composer_lines(cw), BODY, .UI) do composer_send(t)
-	} else if ui.focus == &app.search {
-		lines := make([]Line, 1, context.temp_allocator)
-		lines[0] = {0, len(app.search.buf)}
-		tf_keys(&app.search, lines, 13, .UI)
-	}
-
-	cl := composer_layout(cw)
-	zone_h := cl.card_h + 44
-	tl := rl.Rectangle{main.x, HEADER_H, main.width, main.height - HEADER_H - zone_h}
-	draw_timeline(t, tl)
-	card := rl.Rectangle {
-		math.round(main.x + (main.width - cw) / 2),
-		tl.y + tl.height + 4,
-		cw,
-		cl.card_h,
-	}
-	draw_composer(t, cl, card)
-	draw_header(t, {main.x, 0, main.width, HEADER_H})
-	if sb_w > 0.5 do draw_sidebar({sb_w - app.sidebar_w, 0, app.sidebar_w, ui.sh})
-	if df_w > 0.5 do draw_diff_panel(t, {main.x + main.width, 0, DIFF_W, ui.sh})
-	draw_model_popup()
-	draw_toast(main)
-	if ui.pressed && ui.focus != nil && ui.drag != .Text && !ui.overlay_open {
-		if !(ui.focus == &app.composer.field && inside(card, ui.mouse)) do ui.focus = nil
+	return {
+		dir = .Row,
+		align = .Center,
+		gap = 6,
+		height = dui.fixed(30),
+		padding = {10, 0, 10, 0},
+		radius = 8,
+		fill = fill,
+		border = border,
+		border_width = 1,
+		hover = {fill = active ? C_SELECTED : C_HOVER},
+		clickable = true,
+		focusable = true,
+		cursor = .Pointer,
+		role = .Button,
+		label = label,
+		key = key,
 	}
 }
 
-bind_state :: proc(s: ^State) {
-	state = s
-	app = &s.app
-	ui = &s.ui
-	fonts = &s.fonts
-}
-
-@(export)
-app_init_window :: proc() {
-	rl.SetConfigFlags({.WINDOW_RESIZABLE, .WINDOW_HIGHDPI, .MSAA_4X_HINT, .VSYNC_HINT})
-	rl.SetTraceLogLevel(.WARNING)
-	rl.InitWindow(1400, 900, "T3 Code")
-	rl.SetWindowMinSize(900, 600)
-	rl.SetExitKey(.KEY_NULL)
-}
-
-@(export)
-app_init :: proc(args: []string) {
-	bind_state(new(State))
-	state.opts = parse_opts(args)
-	opts := &state.opts
-	ui.dpi = rl.GetWindowScaleDPI().x
-	fonts_init()
-	app.sidebar_w = 268
-	app.sidebar_open = !opts.nosidebar
-	app.sidebar_anim = app.sidebar_open ? 1 : 0
-	app.composer.field.multiline = true
-	app.composer.field.pref_x = -1
-	app.composer.full_access = true
-	app.search.pref_x = -1
-	data_init()
-	ui.focus = &app.composer.field
-	flat := flat_threads()
-	if opts.select_idx >= 0 && opts.select_idx < len(flat) do select_thread(flat[opts.select_idx])
-	if opts.new_thread do new_thread(app.selected.project)
-	if opts.diff {
-		app.diff_open = true
-		app.diff_anim = 1
+icon_button :: proc(
+	ui: ^dui.Context,
+	g: Glyph,
+	label: string,
+	size: f32 = 28,
+	key: u64 = 0,
+	loc := #caller_location,
+) -> bool {
+	style := ui.styles.button
+	style.sizes[.Icon] = {size, 0}
+	if dui.button_box_begin(ui, {variant = .Ghost, size = .Icon, label = label, key = key, style = &style}, loc) {
+		glyph(ui, g, 14, dui.here(ui).hovered ? C_TEXT : C_MUTED)
 	}
-	if len(opts.search) > 0 do tf_set(&app.search, opts.search)
-	if len(opts.typed) > 0 do tf_set(&app.composer.field, opts.typed)
-	if opts.model do app.composer.model_open = true
+	return dui.interact(ui, ui.last_id).clicked
 }
 
-@(export)
-app_update :: proc() -> bool {
-	opts := &state.opts
-	free_all(context.temp_allocator)
-	ui_begin()
-	if ui.frame == 3 && len(opts.send) > 0 {
-		tf_set(&app.composer.field, opts.send)
-		composer_send(app.selected)
+side_pad :: proc(s: ^State) -> f32 {
+	return s.narrow ? 12 : 24
+}
+
+plural :: proc(n: int, word: string) -> string {
+	return fmt.tprintf("%d %s%s", n, word, n == 1 ? "" : "s")
+}
+
+handle_shortcuts :: proc(ui: ^dui.Context, s: ^State) {
+	cmd := dui.primary_mod(ui)
+	if dui.shortcut(ui, {cmd}, .N) {
+		new_thread(s, s.selected.project)
 	}
-	rl.BeginDrawing()
-	rl.ClearBackground(C_BG)
-	app_frame()
-	if len(opts.shot) > 0 && ui.frame >= opts.frames {
-		rlgl.DrawRenderBatchActive()
-		img := rl.LoadImageFromScreen()
-		rl.ExportImage(img, fmt.ctprintf("%s", opts.shot))
-		rl.EndDrawing()
-		return false
+	if dui.shortcut(ui, {cmd}, .B) {
+		s.sidebar_open = !s.sidebar_open
 	}
-	rl.EndDrawing()
-	ui_end()
-	idle_wait()
-	return !rl.WindowShouldClose()
+	if dui.shortcut(ui, {cmd}, .D) {
+		s.diff_open = !s.diff_open
+	}
+	if dui.shortcut(ui, {cmd}, .K) {
+		s.sidebar_open = true
+		if s.search_id != 0 {
+			dui.focus(ui, s.search_id)
+		}
+	}
+	if s.focus_composer && s.composer_id != 0 {
+		dui.focus(ui, s.composer_id)
+		s.focus_composer = false
+	}
+	if ui.focus == 0 && s.composer_id != 0 {
+		for event in ui.events {
+			if event.kind == .Text && !event.handled {
+				dui.focus(ui, s.composer_id)
+				break
+			}
+		}
+	}
 }
 
-@(export)
-app_shutdown :: proc() {
-	fonts_reset()
-	free(state)
+update_sims :: proc(ui: ^dui.Context, s: ^State) {
+	for p in s.projects {
+		for t in p.threads {
+			at := update_sim(s, t, ui.time)
+			if at > 0 && at <= ui.time {
+				ui.dirty = true
+			} else if at > 0 {
+				dui.wake(ui, at)
+			}
+		}
+	}
 }
 
-@(export)
-app_shutdown_window :: proc() {
-	rl.CloseWindow()
+draw_toast :: proc(ui: ^dui.Context, s: ^State) {
+	age := ui.time - s.toast_at
+	visible := len(s.toast) > 0 && age < 2.6
+	if visible {
+		dui.wake(ui, s.toast_at + 2.6)
+	}
+	if dui.box(
+		ui,
+		{position = .Absolute, offset = {0, HEADER_H + 14}, width = dui.grow(), dir = .Row, justify = .Center},
+	) {
+		if dui.presence(
+			ui,
+			visible,
+			{
+				from = {translate = {0, -8}},
+				timing = {duration = 0.18},
+				dir = .Row,
+				align = .Center,
+				gap = 8,
+				height = dui.fixed(36),
+				padding = {14, 0, 16, 0},
+				radius = 10,
+				fill = C_CARD,
+				border = C_BORDER_HI,
+				border_width = 1,
+				shadow = {color = {0, 0, 0, 90}, offset = {0, 6}, blur = 18},
+				role = .Group,
+			},
+		) {
+			glyph(ui, .Dot, 12, C_GREEN)
+			dui.text(ui, s.toast, {size = 13, nowrap = true})
+		}
+	}
 }
 
-@(export)
-app_memory :: proc() -> rawptr {
-	return state
+app :: proc(ui: ^dui.Context, s: ^State) {
+	narrow := ui.size.x < NARROW_W
+	if narrow != s.narrow {
+		s.narrow = narrow
+		s.sidebar_open = !narrow
+		s.diff_open = false
+	}
+	update_sims(ui, s)
+	handle_shortcuts(ui, s)
+
+	if dui.row(ui, {width = dui.grow(), height = dui.grow(), fill = C_BG}) {
+		if !narrow {
+			draw_sidebar(ui, s)
+		}
+		if !narrow || !s.diff_open {
+			if dui.column(ui, {width = dui.grow(), height = dui.grow(), clip = true}) {
+				draw_header(ui, s, s.selected)
+				draw_timeline(ui, s, s.selected)
+				draw_composer(ui, s, s.selected)
+				draw_toast(ui, s)
+			}
+		}
+		draw_diff_panel(ui, s, s.selected)
+		if narrow {
+			draw_sidebar_overlay(ui, s)
+		}
+	}
 }
 
-@(export)
-app_memory_size :: proc() -> int {
-	return size_of(State)
+state_init :: proc(state: ^State) {
+	state.sidebar_w = 268
+	state.sidebar_open = true
+	state.full_access = true
+	data_init(state)
+	state.focus_composer = true
 }
 
-@(export)
-app_force_restart :: proc() -> bool {
-	return (rl.IsKeyDown(.LEFT_SUPER) || rl.IsKeyDown(.RIGHT_SUPER)) && rl.IsKeyPressed(.R)
-}
+main :: proc() {
+	state: State
+	state_init(&state)
 
-@(export)
-app_hot_reloaded :: proc(mem: rawptr) {
-	bind_state((^State)(mem))
+	config := dui.Config {
+		title     = "T3 Code",
+		size      = {1400, 900},
+		styles    = t3_styles(),
+		font      = "assets/fonts/ui.ttf",
+		font_mono = "assets/fonts/mono.ttf",
+	}
+
+	if code := dui.run(config, app, &state); code != 0 {
+		os.exit(code)
+	}
 }

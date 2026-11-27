@@ -1,33 +1,35 @@
 [tools]
-watchexec = "2.5.1"
+odin = "dev-2026-11a"
+
+[env]
+COLLECTIONS = "-collection:libs={{config_root}}/libs"
 
 [tasks.build]
-run = "mkdir -p build && odin build src/main_release -out:build/t3 -o:speed"
+description = "Build the optimized app into build/t3"
+run = "mkdir -p build && odin build src $COLLECTIONS -out:build/t3 -o:speed"
+
+[tasks."build:dev"]
+description = "Build unoptimized into build/t3-dev"
+run = "mkdir -p build && odin build src $COLLECTIONS -out:build/t3-dev -o:none -debug"
 
 [tasks.run]
+description = "Build optimized and open the app"
 depends = ["build"]
 run = "./build/t3"
 
-[tasks."build:hot-lib"]
-run = """
-mkdir -p build/hot
-odin build src -build-mode:dll -define:RAYLIB_SHARED=true -out:build/hot/app.tmp.dylib -debug
-mv build/hot/app.tmp.dylib build/hot/app.dylib
-"""
-
-[tasks."build:hot-host"]
-run = "mkdir -p build/hot && odin build src/main_hot_reload -out:build/hot/t3-dev -debug"
-
 [tasks.dev]
-description = "Run with hot reload: edits in src/ are rebuilt and swapped in live"
-depends = ["build:hot-lib", "build:hot-host"]
-run = """
-rm -f build/hot/app_*.dylib
-watchexec -w src -e odin -i 'src/main_*/**' --postpone -q -- mise run build:hot-lib &
-trap 'kill $! 2>/dev/null' EXIT
-./build/hot/t3-dev
-"""
+description = "Build unoptimized and open the app"
+depends = ["build:dev"]
+run = "./build/t3-dev"
 
-[tasks.fmt]
-description = "Format all Odin sources"
-run = "odinfmt -w src"
+[tasks.check]
+description = "Type-check the app"
+run = "odin check src $COLLECTIONS -vet-unused -vet-using-stmt -strict-style"
+
+[tasks."libs:sync"]
+description = "Build local checkouts of dependencies (all, or the ones named) and copy them into libs/"
+run = "tools/libs-sync.nu {{arg(name='names', var=true, default='')}}"
+
+[tasks.format]
+description = "Format the Odin sources"
+run = "odinfmt -w src >/dev/null"
