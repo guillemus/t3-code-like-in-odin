@@ -1,5 +1,7 @@
 package dui
 
+import "core:slice"
+
 Command_Kind :: enum u8 {
 	Rect,
 	Line,
@@ -11,6 +13,7 @@ Command_Kind :: enum u8 {
 	Group_End,
 	Image,
 	Svg,
+	Gpu, // a region drawn by the app's own GPU work (region_gpu)
 }
 
 Command :: struct {
@@ -32,6 +35,8 @@ Command :: struct {
 	size:         f32,
 	opacity:      f32,
 	user:         rawptr,
+	callback:     rawptr,
+	id:           Id,
 	rtl:          bool,
 }
 
@@ -42,24 +47,22 @@ Paint_State :: struct {
 }
 
 @(private)
-fade :: proc(ui: ^Context, color: Color) -> Color {
+fade :: proc(ui: ^UI, color: Color) -> Color {
 	alpha := ui_alpha(ui)
-	if alpha >= 1 {
-		return color
-	}
+	if alpha >= 1 do return color
+
 	return {color.r, color.g, color.b, u8(f32(color.a) * alpha)}
 }
 
 @(private)
-ui_alpha :: proc(ui: ^Context) -> f32 {
-	if ui.paint_alpha <= 0 {
-		return 1
-	}
+ui_alpha :: proc(ui: ^UI) -> f32 {
+	if ui.paint_alpha <= 0 do return 1
+
 	return ui.paint_alpha
 }
 
 draw_rect :: proc(
-	ui: ^Context,
+	ui: ^UI,
 	rect: Rect,
 	fill: Color,
 	radius: f32 = 0,
@@ -71,7 +74,9 @@ draw_rect :: proc(
 ) {
 	has_border := border.a != 0 && (border_width > 0 || border_sides != {})
 	has_gradient := gradient != nil && gradient.count > 0
-	if fill.a == 0 && !has_gradient && !has_border do return
+	if fill.a == 0 && !has_gradient && !has_border {
+		return
+	}
 
 	command := Command {
 		kind         = .Rect,
@@ -93,7 +98,7 @@ draw_rect :: proc(
 	append(&ui.commands, command)
 }
 
-draw_line :: proc(ui: ^Context, a, b: Vec2, width: f32, color: Color) {
+draw_line :: proc(ui: ^UI, a, b: Vec2, width: f32, color: Color) {
 	command := Command {
 		kind  = .Line,
 		a     = a,
@@ -104,7 +109,15 @@ draw_line :: proc(ui: ^Context, a, b: Vec2, width: f32, color: Color) {
 	append(&ui.commands, command)
 }
 
-draw_text :: proc(ui: ^Context, pos: Vec2, text: string, font: Font, size: f32, color: Color, rtl := false) {
+draw_text :: proc(
+	ui: ^UI,
+	pos: Vec2,
+	text: string,
+	font: Font,
+	size: f32,
+	color: Color,
+	rtl := false,
+) {
 	if len(text) == 0 do return
 
 	command := Command {
@@ -119,7 +132,7 @@ draw_text :: proc(ui: ^Context, pos: Vec2, text: string, font: Font, size: f32, 
 	append(&ui.commands, command)
 }
 
-draw_shadow :: proc(ui: ^Context, rect: Rect, radius: f32, shadow: Shadow) {
+draw_shadow :: proc(ui: ^UI, rect: Rect, radius: f32, shadow: Shadow) {
 	if shadow.color.a == 0 do return
 
 	shadow_rect := Rect {
@@ -139,12 +152,14 @@ draw_shadow :: proc(ui: ^Context, rect: Rect, radius: f32, shadow: Shadow) {
 	append(&ui.commands, command)
 }
 
-draw_host :: proc(ui: ^Context, rect: Rect, user: rawptr) {
+// Calls Config.draw_host (Renderer.draw_host) with user here in paint order, e.g. in a region's
+// draw.
+draw_host :: proc(ui: ^UI, rect: Rect, user: rawptr) {
 	append(&ui.commands, Command{kind = .Host, rect = rect, user = user})
 }
 
 @(private)
-set_clip :: proc(ui: ^Context, rect: Rect, on: bool) {
+set_clip :: proc(ui: ^UI, rect: Rect, on: bool) {
 	command := Command {
 		kind = .Clip,
 		rect = rect,
@@ -166,14 +181,84 @@ text_origin :: proc(text_layout: ^Text_Layout, line: Line, x, y: f32) -> Vec2 {
 	return {x, y + line.y + (text_layout.line_h - glyph_height) / 2}
 }
 
-draw_layout :: proc(ui: ^Context, text_layout: ^Text_Layout, x, y, w: f32, align: Align, color: Color) {
+@(private)
+LONG_LINE :: 4096
+
+// The part of a long left-to-right line inside the current clip, with a few ems of context on each
+// side, so a huge pasted line costs the renderer what fits on screen rather than all of it.
+@(private)
+visible_span :: proc(
+	ui: ^UI,
+	text_layout: ^Text_Layout,
+	line: Line,
+	x: f32,
+) -> (
+	start, end: int,
+	start_x: f32,
+) {
+	start, end, start_x = line.start, line.end, x
+	if line.shape == nil || line.shape.rtl do return
+
+	clip := Rect{0, 0, -1, -1}
+	for command_idx := len(ui.commands) - 1; command_idx >= 0; command_idx -= 1 {
+		if ui.commands[command_idx].kind == .Clip {
+			clip = ui.commands[command_idx].rect
+			break
+		}
+	}
+	if clip.w < 0 do return
+
+	clusters := line.shape.clusters[:]
+	rel_start := line.start - line.para_start
+	rel_end := line.end - line.para_start
+	margin := 8 * text_layout.size
+	left := clip.x - x + line.x0 - margin
+	right := clip.x + clip.w - x + line.x0 + margin
+
+	first_visible, _ := slice.binary_search_by(
+		clusters,
+		left,
+		proc(cluster: Cluster, at: f32) -> slice.Ordering {
+			return .Less if cluster.x + cluster.w <= at else .Greater
+		},
+	)
+	past_visible, _ := slice.binary_search_by(
+		clusters,
+		right,
+		proc(cluster: Cluster, at: f32) -> slice.Ordering {
+			return .Less if cluster.x < at else .Greater
+		},
+	)
+	// Past 2^24 em, f32 positions stop advancing and every cluster lands on the same x.
+	most := int((right - left) / (0.05 * max(text_layout.size, 1))) + 64
+	past_visible = min(past_visible, first_visible + most)
+
+	lo := rel_start
+	if first_visible < len(clusters) do lo = clamp(int(clusters[first_visible].offset), rel_start, rel_end)
+	hi := rel_end
+	if past_visible < len(clusters) do hi = clamp(int(clusters[past_visible].offset), lo, rel_end)
+
+	start_x = x + cluster_x(line.shape, lo) - line.x0
+	return line.para_start + lo, line.para_start + hi, start_x
+}
+
+draw_layout :: proc(ui: ^UI, text_layout: ^Text_Layout, x, y, w: f32, align: Align, color: Color) {
 	align_text(text_layout, w, align)
 	for line in text_layout.lines {
 		if line.end <= line.start do continue
 
 		origin := text_origin(text_layout, line, x + line.x, y)
 		if !is_bidi(line) {
-			draw_text(ui, origin, text_layout.text[line.start:line.end], text_layout.font, text_layout.size, color)
+			start, end := line.start, line.end
+			if end - start > LONG_LINE do start, end, origin.x = visible_span(ui, text_layout, line, origin.x)
+			draw_text(
+				ui,
+				origin,
+				text_layout.text[start:end],
+				text_layout.font,
+				text_layout.size,
+				color,
+			)
 			continue
 		}
 
@@ -193,7 +278,7 @@ draw_layout :: proc(ui: ^Context, text_layout: ^Text_Layout, x, y, w: f32, align
 }
 
 draw_selection :: proc(
-	ui: ^Context,
+	ui: ^UI,
 	text_layout: ^Text_Layout,
 	x, y: f32,
 	a, b: int,
@@ -210,20 +295,29 @@ draw_selection :: proc(
 		end := min(high, line.end)
 
 		continues_below := high > line.end && line_idx + 1 < len(text_layout.lines)
-		if start > end || (start == end && !continues_below) do continue
+		if start > end || (start == end && !continues_below) {
+			continue
+		}
 
 		if is_bidi(line) {
 			for span in range_spans(text_layout, line_idx, start, end, ui.temp) {
 				draw_rect(
 					ui,
-					{x + span[0] - pad, y + line.y, span[1] - span[0] + pad * 2, text_layout.line_h},
+					{
+						x + span[0] - pad,
+						y + line.y,
+						span[1] - span[0] + pad * 2,
+						text_layout.line_h,
+					},
 					color,
 					radius,
 				)
 			}
 			if continues_below && !line.soft {
 				mark := text_layout.size * 0.35
-				mark_x := line.rtl ? line.x - mark : line.x + line.width
+				mark_x := line.x + line.width
+				if line.rtl do mark_x = line.x - mark
+
 				draw_rect(ui, {x + mark_x, y + line.y, mark, text_layout.line_h}, color, radius)
 			}
 			continue
@@ -236,12 +330,17 @@ draw_selection :: proc(
 		}
 		if x1 <= x0 do continue
 
-		draw_rect(ui, {x + x0 - pad, y + line.y, x1 - x0 + pad * 2, text_layout.line_h}, color, radius)
+		draw_rect(
+			ui,
+			{x + x0 - pad, y + line.y, x1 - x0 + pad * 2, text_layout.line_h},
+			color,
+			radius,
+		)
 	}
 }
 
 @(private)
-paint_node :: proc(ui: ^Context, node_idx: i32, clip: Rect, parent: Id) {
+paint_node :: proc(ui: ^UI, node_idx: i32, clip: Rect, parent: Id) {
 	node := &ui.nodes[node_idx]
 	rect := node_rect(node)
 	node.clip_rect = clip
@@ -262,31 +361,30 @@ paint_node :: proc(ui: ^Context, node_idx: i32, clip: Rect, parent: Id) {
 
 	if .Hit in node.flags {
 		hit_rect := rect_intersect(rect, clip)
-		append(&ui.hits, Hit{id = node.id, rect = hit_rect, flags = node.flags})
-	}
-
-	ui.current[node.id] = Prev {
-		rect   = rect,
-		clip   = clip,
-		parent = parent,
-		flags  = node.flags,
-		cursor = node.box.cursor,
+		append(
+			&ui.hits,
+			Hit{id = node.id, rect = hit_rect, flags = node.flags, radius = node.box.radius},
+		)
 	}
 
 	parent_width := node.w
 	if node.parent >= 0 {
 		parent_width = ui.nodes[node.parent].w
 	}
+	if int(node_idx) >= len(ui.current) do resize(&ui.current, len(ui.nodes))
+	ui.current[node_idx] = Prev {
+		id            = node.id,
+		rect          = rect,
+		clip          = clip,
+		parent        = parent,
+		flags         = node.flags,
+		cursor        = node.box.cursor,
+		scroll_offset = ui.paint_scroll,
+		scroller      = ui.paint_scroller,
+		parent_width  = parent_width,
+	}
 	if .Culled in node.flags {
 		remember_culled_run(ui, node, rect, clip, parent_width)
-	} else {
-		ui.remembered[node.id] = Remembered {
-			rect          = rect,
-			clip          = clip,
-			scroll_offset = ui.paint_scroll,
-			scroller      = ui.paint_scroller,
-			parent_width  = parent_width,
-		}
 	}
 
 	visible_rect := rect_intersect(rect, clip)
@@ -297,19 +395,23 @@ paint_node :: proc(ui: ^Context, node_idx: i32, clip: Rect, parent: Id) {
 		}
 
 		gradient := &node.look.gradient
+		fill := node.look.fill
+		if ui.see_through && node.box.material != .None {
+			fill = {}
+		}
 		if node.box.image != "" {
-			draw_rect(ui, rect, node.look.fill, node.box.radius, gradient = gradient)
+			draw_rect(ui, rect, fill, node.box.radius, gradient = gradient)
 			draw_image(ui, rect, node.box.image, node.box.fit, node.box.radius)
 			if !node.box.border_above {
 				paint_border(ui, node, rect)
 			}
 		} else if node.box.border_above {
-			draw_rect(ui, rect, node.look.fill, node.box.radius, gradient = gradient)
+			draw_rect(ui, rect, fill, node.box.radius, gradient = gradient)
 		} else {
 			draw_rect(
 				ui,
 				rect,
-				node.look.fill,
+				fill,
 				node.box.radius,
 				node.look.border,
 				node.box.border_width,
@@ -352,7 +454,15 @@ paint_node :: proc(ui: ^Context, node_idx: i32, clip: Rect, parent: Id) {
 					ui.styles.selection,
 				)
 			}
-			draw_layout(ui, node.layout, content_x, content_y, content_w, node.text_align, node.style.color)
+			draw_layout(
+				ui,
+				node.layout,
+				content_x,
+				content_y,
+				content_w,
+				node.text_align,
+				node.style.color,
+			)
 		}
 
 		if node.kind == .Text && node.rich != nil {
@@ -391,10 +501,24 @@ paint_node :: proc(ui: ^Context, node_idx: i32, clip: Rect, parent: Id) {
 		ui.paint_scroll = node.scroll
 	}
 
+	// Sticky children paint over the siblings that scroll under them.
+	stuck := false
 	for child_idx := node.first; child_idx >= 0; child_idx = ui.nodes[child_idx].next {
-		if .Layer in ui.nodes[child_idx].flags do continue
+		child := &ui.nodes[child_idx]
+		if .Layer in child.flags do continue
+
+		if child.box.position == .Sticky {
+			stuck = true
+			continue
+		}
 
 		paint_node(ui, child_idx, child_clip, node.id)
+	}
+	for child_idx := node.first; stuck && child_idx >= 0; child_idx = ui.nodes[child_idx].next {
+		child := &ui.nodes[child_idx]
+		if .Layer not_in child.flags && child.box.position == .Sticky {
+			paint_node(ui, child_idx, child_clip, node.id)
+		}
 	}
 	ui.paint_scroller = saved_scroller
 	ui.paint_scroll = saved_scroll
@@ -407,7 +531,8 @@ paint_node :: proc(ui: ^Context, node_idx: i32, clip: Rect, parent: Id) {
 		paint_border(ui, node, rect)
 	}
 
-	shows_ring := ui.focus_visible && .Focusable in node.flags && node.box.focus == {}
+	shows_ring :=
+		ui.focus_visible && ui.window_focused && .Focusable in node.flags && node.box.focus == {}
 	draws_own_focus := .Text_Input in node.flags || .Selectable in node.flags
 	if node.id == ui.focus && shows_ring && !draws_own_focus {
 		ring := ui.styles.focus_ring
@@ -426,7 +551,12 @@ paint_node :: proc(ui: ^Context, node_idx: i32, clip: Rect, parent: Id) {
 	if is_drag_source {
 		ui.drag_command_end = len(ui.commands)
 		if ui.drag.hide {
-			ui.drag_saved = make([dynamic]Command, 0, ui.drag_command_end - ui.drag_command_start, ui.temp)
+			ui.drag_saved = make(
+				[dynamic]Command,
+				0,
+				ui.drag_command_end - ui.drag_command_start,
+				ui.temp,
+			)
 			append(&ui.drag_saved, ..ui.commands[ui.drag_command_start:ui.drag_command_end])
 			resize(&ui.commands, ui.drag_command_start)
 			set_clip(ui, clip, clip != ui.full_clip)
@@ -436,7 +566,7 @@ paint_node :: proc(ui: ^Context, node_idx: i32, clip: Rect, parent: Id) {
 }
 
 @(private)
-paint_border :: proc(ui: ^Context, node: ^Node, rect: Rect) {
+paint_border :: proc(ui: ^UI, node: ^Node, rect: Rect) {
 	draw_rect(
 		ui,
 		rect,
@@ -450,16 +580,15 @@ paint_border :: proc(ui: ^Context, node: ^Node, rect: Rect) {
 }
 
 @(private)
-layer_parent :: proc(ui: ^Context, node_idx: i32) -> Id {
+layer_parent :: proc(ui: ^UI, node_idx: i32) -> Id {
 	parent_idx := ui.nodes[node_idx].parent
-	if parent_idx < 0 {
-		return 0
-	}
+	if parent_idx < 0 do return 0
+
 	return ui.nodes[parent_idx].id
 }
 
 @(private)
-remember_culled_run :: proc(ui: ^Context, node: ^Node, rect: Rect, clip: Rect, parent_width: f32) {
+remember_culled_run :: proc(ui: ^UI, node: ^Node, rect: Rect, clip: Rect, parent_width: f32) {
 	run := ui.cull_items[node.cull_first:][:node.cull_count]
 	predicted_top := run[0].rect.y
 	parent_resized := abs(parent_width - node.cull_width) > 0.5
@@ -494,12 +623,13 @@ remember_culled_run :: proc(ui: ^Context, node: ^Node, rect: Rect, clip: Rect, p
 
 REMEMBERED_LIMIT :: 1 << 21
 
-paint_all :: proc(ui: ^Context) {
+paint_all :: proc(ui: ^UI) {
 	zone(.Paint)
 
 	clear(&ui.commands)
 	clear(&ui.hits)
-	clear(&ui.current)
+	resize(&ui.current, len(ui.nodes))
+	slice.zero(ui.current[:])
 
 	ui.paint_alpha = 1
 	ui.paint_scroller = 0
@@ -513,6 +643,7 @@ paint_all :: proc(ui: ^Context) {
 	ui.drag_saved = nil
 	if len(ui.nodes) == 0 do return
 
+	paint_backdrop(ui)
 	paint_node(ui, 0, ui.full_clip, 0)
 
 	sorted_layers := make([dynamic]Layer, 0, len(ui.layers), ui.temp)
@@ -533,28 +664,93 @@ paint_all :: proc(ui: ^Context) {
 	paint_drag_preview(ui)
 }
 
+// Over a see-through window, paints the window background everywhere but the material boxes,
+// which then show the system material behind the window.
 @(private)
-hash_commands :: proc(ui: ^Context) -> u64 {
+paint_backdrop :: proc(ui: ^UI) {
+	ui.see_through = false
+	if !ui.vibrancy || ui.system.reduce_transparency || ui.system.forced_colors {
+		return
+	}
+
+	open := make([dynamic]Rect, 0, 8, ui.temp)
+	append(&open, ui.full_clip)
+	for &node in ui.nodes {
+		if node.box.material == .None || .Culled in node.flags || .Layer in node.flags {
+			continue
+		}
+
+		cut := rect_intersect(node_rect(&node), ui.full_clip)
+		if cut.w <= 0 || cut.h <= 0 {
+			continue
+		}
+
+		ui.see_through = true
+		pieces := make([dynamic]Rect, 0, len(open) * 4, ui.temp)
+		for piece in open {
+			hit := rect_intersect(piece, cut)
+			if hit.w <= 0 || hit.h <= 0 {
+				append(&pieces, piece)
+				continue
+			}
+
+			right := piece.x + piece.w
+			bottom := piece.y + piece.h
+			append(&pieces, Rect{piece.x, piece.y, piece.w, hit.y - piece.y})
+			append(&pieces, Rect{piece.x, hit.y + hit.h, piece.w, bottom - hit.y - hit.h})
+			append(&pieces, Rect{piece.x, hit.y, hit.x - piece.x, hit.h})
+			append(&pieces, Rect{hit.x + hit.w, hit.y, right - hit.x - hit.w, hit.h})
+		}
+		open = pieces
+	}
+	if !ui.see_through do return
+
+	for piece in open {
+		if piece.w > 0 && piece.h > 0 {
+			draw_rect(ui, piece, ui.styles.background, 0)
+		}
+	}
+}
+
+@(private)
+hash_commands :: proc(ui: ^UI) -> u64 {
 	zone(.Hash)
 
 	hash: u64 = 1469598103934665603
 	for command in ui.commands {
 		hash = mix(hash, u64(command.kind))
-		hash = mix(hash, u64(transmute(u32)command.rect.x) | u64(transmute(u32)command.rect.y) << 32)
-		hash = mix(hash, u64(transmute(u32)command.rect.w) | u64(transmute(u32)command.rect.h) << 32)
-		hash = mix(hash, u64(transmute(u32)command.color) | u64(transmute(u32)command.border) << 32)
-		hash = mix(hash, u64(transmute(u32)command.radius) | u64(transmute(u32)command.width) << 32)
+		hash = mix(
+			hash,
+			u64(transmute(u32)command.rect.x) | u64(transmute(u32)command.rect.y) << 32,
+		)
+		hash = mix(
+			hash,
+			u64(transmute(u32)command.rect.w) | u64(transmute(u32)command.rect.h) << 32,
+		)
+		hash = mix(
+			hash,
+			u64(transmute(u32)command.color) | u64(transmute(u32)command.border) << 32,
+		)
+		hash = mix(
+			hash,
+			u64(transmute(u32)command.radius) | u64(transmute(u32)command.width) << 32,
+		)
 		hash = mix(hash, u64(transmute(u32)command.border_width) | u64(command.border_style) << 32)
 		hash = mix(
 			hash,
-			u64(transmute(u32)command.border_sides.left) | u64(transmute(u32)command.border_sides.top) << 32,
+			u64(transmute(u32)command.border_sides.left) |
+			u64(transmute(u32)command.border_sides.top) << 32,
 		)
 		hash = mix(
 			hash,
-			u64(transmute(u32)command.border_sides.right) | u64(transmute(u32)command.border_sides.bottom) << 32,
+			u64(transmute(u32)command.border_sides.right) |
+			u64(transmute(u32)command.border_sides.bottom) << 32,
 		)
 		if command.gradient != nil {
-			hash = mix(hash, u64(transmute(u32)command.gradient.angle) | u64(command.gradient.count) << 32)
+			hash = mix(
+				hash,
+				u64(transmute(u32)command.gradient.angle) | u64(command.gradient.count) << 32,
+			)
 			for stop in command.gradient.stops {
 				hash = mix(hash, u64(transmute(u32)stop.pos) | u64(transmute(u32)stop.color) << 32)
 			}
@@ -568,6 +764,7 @@ hash_commands :: proc(ui: ^Context) -> u64 {
 		hash = mix(hash, u64(transmute(u32)command.uv.w) | u64(transmute(u32)command.uv.h) << 32)
 		hash = mix(hash, hash_string(command.image))
 		hash = mix(hash, u64(uintptr(command.user)))
+		hash = mix(hash, u64(uintptr(command.callback)) ~ u64(command.id))
 	}
 	return hash
 }

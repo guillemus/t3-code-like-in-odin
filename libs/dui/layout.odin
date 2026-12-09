@@ -4,22 +4,20 @@ import "core:math"
 
 @(private)
 in_flow :: #force_inline proc(node: ^Node) -> bool {
-	return .Layer not_in node.flags && node.box.position == .Flow
+	return .Layer not_in node.flags && node.box.position != .Absolute
 }
 
 @(private)
 grow_weight :: proc(size: Size) -> f32 {
-	if size.value > 0 {
-		return size.value
-	}
+	if size.value > 0 do return size.value
+
 	return 1
 }
 
 @(private)
 row_gap_of :: proc(node: ^Node) -> f32 {
-	if node.box.row_gap > 0 {
-		return node.box.row_gap
-	}
+	if node.box.row_gap > 0 do return node.box.row_gap
+
 	return node.box.gap
 }
 
@@ -62,9 +60,7 @@ clamp_size :: proc(size: Size, value: f32) -> f32 {
 
 @(private)
 grid_count :: proc(node: ^Node, inner: f32) -> int {
-	if len(node.box.columns) > 0 {
-		return len(node.box.columns)
-	}
+	if len(node.box.columns) > 0 do return len(node.box.columns)
 
 	gap := node.box.gap
 	fitting := int(math.floor((inner + gap) / (node.box.fill_min + gap)))
@@ -72,7 +68,7 @@ grid_count :: proc(node: ^Node, inner: f32) -> int {
 }
 
 @(private)
-measure_w :: proc(ui: ^Context, node_idx: i32) {
+measure_w :: proc(ui: ^UI, node_idx: i32) {
 	node := &ui.nodes[node_idx]
 	for child_idx := node.first; child_idx >= 0; child_idx = ui.nodes[child_idx].next {
 		if .Layer in ui.nodes[child_idx].flags do continue
@@ -92,13 +88,14 @@ measure_w :: proc(ui: ^Context, node_idx: i32) {
 			pref = rich_layout.width + padding
 
 			min_width := rich_layout.width
-			if node.wrap {
-				min_width = rich_layout.max_word
-			}
+			if node.wrap do min_width = rich_layout.max_word
 			min_size = min_width + padding
 			break
 		}
 
+		if ui.locale.pseudo && !node.selectable {
+			node.text = pseudo_text(node.text, ui.temp)
+		}
 		text_layout := layout_text(ui, node.text, node.style, 0, ui.temp)
 		node.layout = text_layout
 		pref = text_layout.width
@@ -190,10 +187,14 @@ measure_w :: proc(ui: ^Context, node_idx: i32) {
 			}
 		}
 
-		if image_size, intrinsic := intrinsic_size(ui, node); intrinsic && node.box.width.kind == .Fit {
+		image_size, intrinsic := intrinsic_size(ui, node)
+		if intrinsic && node.box.width.kind == .Fit {
 			pref = image_size.x
 			if node.box.height.kind == .Fixed && image_size.y > 0 {
-				inner_h := max(0, node.box.height.value - node.box.padding.top - node.box.padding.bottom)
+				inner_h := max(
+					0,
+					node.box.height.value - node.box.padding.top - node.box.padding.bottom,
+				)
 				pref = inner_h * image_size.x / image_size.y
 			}
 			min_size = 0
@@ -201,9 +202,7 @@ measure_w :: proc(ui: ^Context, node_idx: i32) {
 
 		pref += padding
 		min_size += padding
-		if .Scroll_X in node.flags {
-			min_size = padding
-		}
+		if .Scroll_X in node.flags do min_size = padding
 	}
 
 	node.pref_w, node.min_w = apply_size(node.box.width, pref, min_size)
@@ -235,7 +234,7 @@ main_size :: proc(size: Size, pref, min_size, inner: f32) -> f32 {
 }
 
 @(private)
-flex_distribute :: proc(ui: ^Context, sizes: []f32, kinds: []Size, prefs, mins: []f32, inner: f32) {
+flex_distribute :: proc(ui: ^UI, sizes: []f32, kinds: []Size, prefs, mins: []f32, inner: f32) {
 	used: f32
 	for size in sizes {
 		used += size
@@ -247,17 +246,23 @@ flex_distribute :: proc(ui: ^Context, sizes: []f32, kinds: []Size, prefs, mins: 
 			total_weight: f32
 			for kind, item_idx in kinds {
 				if kind.kind != .Grow do continue
-				if kind.max > 0 && sizes[item_idx] >= kind.max do continue
+				if kind.max > 0 && sizes[item_idx] >= kind.max {
+					continue
+				}
 
 				total_weight += grow_weight(kind)
 			}
 
-			if total_weight <= 0 || remaining <= 0.01 do break
+			if total_weight <= 0 || remaining <= 0.01 {
+				break
+			}
 
 			given: f32
 			for kind, item_idx in kinds {
 				if kind.kind != .Grow do continue
-				if kind.max > 0 && sizes[item_idx] >= kind.max do continue
+				if kind.max > 0 && sizes[item_idx] >= kind.max {
+					continue
+				}
 
 				add := remaining * grow_weight(kind) / total_weight
 				if kind.max > 0 && sizes[item_idx] + add > kind.max {
@@ -288,7 +293,7 @@ flex_distribute :: proc(ui: ^Context, sizes: []f32, kinds: []Size, prefs, mins: 
 }
 
 @(private)
-add_culled_columns :: proc(ui: ^Context, child: ^Node, column_prefs: []f32, column_mins: []f32) {
+add_culled_columns :: proc(ui: ^UI, child: ^Node, column_prefs: []f32, column_mins: []f32) {
 	if child.grid_run == 0 do return
 
 	run_columns := ui.grid_runs[child.grid_run - 1].columns
@@ -299,7 +304,7 @@ add_culled_columns :: proc(ui: ^Context, child: ^Node, column_prefs: []f32, colu
 }
 
 @(private)
-grid_tracks :: proc(ui: ^Context, node: ^Node, inner: f32) -> []f32 {
+grid_tracks :: proc(ui: ^UI, node: ^Node, inner: f32) -> []f32 {
 	column_count := grid_count(node, inner)
 	tracks := make([]f32, column_count, ui.temp)
 	gap := node.box.gap
@@ -333,7 +338,12 @@ grid_tracks :: proc(ui: ^Context, node: ^Node, inner: f32) -> []f32 {
 	}
 
 	for column_size, column_idx in node.box.columns {
-		tracks[column_idx] = main_size(column_size, column_prefs[column_idx], column_mins[column_idx], inner)
+		tracks[column_idx] = main_size(
+			column_size,
+			column_prefs[column_idx],
+			column_mins[column_idx],
+			inner,
+		)
 	}
 
 	columns_inner := inner - gap * f32(column_count - 1)
@@ -351,16 +361,15 @@ cross_size :: proc(child: ^Node, size: Size, pref, min_size, inner: f32, stretch
 	case .Grow:
 		return clamp_size(size, inner)
 	case .Fit:
-		if stretch {
-			return clamp_size(size, inner)
-		}
+		if stretch do return clamp_size(size, inner)
+
 		return max(min(pref, inner), min_size)
 	}
 	return pref
 }
 
 @(private)
-relayout_text :: proc(ui: ^Context, node: ^Node) {
+relayout_text :: proc(ui: ^UI, node: ^Node) {
 	if node.kind != .Text do return
 
 	padding := node.box.padding.left + node.box.padding.right
@@ -382,15 +391,14 @@ relayout_text :: proc(ui: ^Context, node: ^Node) {
 		}
 	} else if node.box.clip && too_wide {
 		node.layout = ellipsize(ui, node, available)
+		node.flags += {.Truncated}
 	}
 }
 
 @(private)
-ellipsize :: proc(ui: ^Context, node: ^Node, available: f32) -> ^Text_Layout {
+ellipsize :: proc(ui: ^UI, node: ^Node, available: f32) -> ^Text_Layout {
 	text_layout := node.layout
-	if len(text_layout.lines) == 0 {
-		return text_layout
-	}
+	if len(text_layout.lines) == 0 do return text_layout
 
 	font := resolve_font(ui, node.style)
 	ellipsis := shape(ui, font, node.style.size, "…")
@@ -398,7 +406,9 @@ ellipsize :: proc(ui: ^Context, node: ^Node, available: f32) -> ^Text_Layout {
 
 	cut := first_line.start
 	for cluster in first_line.shape.clusters {
-		if cluster.x + cluster.w - first_line.x0 + ellipsis.width > available do break
+		if cluster.x + cluster.w - first_line.x0 + ellipsis.width > available {
+			break
+		}
 
 		cut = first_line.para_start + int(cluster.offset) + 1
 		for cut < len(node.text) && (node.text[cut] & 0xC0) == 0x80 {
@@ -410,7 +420,7 @@ ellipsize :: proc(ui: ^Context, node: ^Node, available: f32) -> ^Text_Layout {
 	return layout_text(ui, shortened, node.style, 0, ui.temp)
 }
 
-concat2 :: proc(ui: ^Context, a, b: string) -> string {
+concat2 :: proc(ui: ^UI, a, b: string) -> string {
 	buffer := make([]u8, len(a) + len(b), ui.temp)
 	copy(buffer, a)
 	copy(buffer[len(a):], b)
@@ -418,7 +428,7 @@ concat2 :: proc(ui: ^Context, a, b: string) -> string {
 }
 
 @(private)
-distribute_w :: proc(ui: ^Context, node_idx: i32) {
+distribute_w :: proc(ui: ^UI, node_idx: i32) {
 	node := &ui.nodes[node_idx]
 	if node.kind == .Text {
 		relayout_text(ui, node)
@@ -532,7 +542,7 @@ distribute_w :: proc(ui: ^Context, node_idx: i32) {
 }
 
 @(private)
-wrap_grow :: proc(ui: ^Context, node: ^Node, inner: f32) {
+wrap_grow :: proc(ui: ^UI, node: ^Node, inner: f32) {
 	child_idx := node.first
 	for child_idx >= 0 {
 		for child_idx >= 0 && !in_flow(&ui.nodes[child_idx]) {
@@ -555,7 +565,9 @@ wrap_grow :: proc(ui: ^Context, node: ^Node, inner: f32) {
 			if line_count > 0 {
 				add += node.box.gap
 			}
-			if line_count > 0 && used + add > inner + 0.01 do break
+			if line_count > 0 && used + add > inner + 0.01 {
+				break
+			}
 
 			used += add
 			line_count += 1
@@ -579,7 +591,10 @@ wrap_grow :: proc(ui: ^Context, node: ^Node, inner: f32) {
 				child := &ui.nodes[line_idx]
 				if in_flow(child) && child.box.width.kind == .Grow {
 					weight := grow_weight(child.box.width)
-					child.w = clamp_size(child.box.width, child.w + remaining * weight / total_weight)
+					child.w = clamp_size(
+						child.box.width,
+						child.w + remaining * weight / total_weight,
+					)
 				}
 				if line_idx == last do break
 			}
@@ -588,7 +603,7 @@ wrap_grow :: proc(ui: ^Context, node: ^Node, inner: f32) {
 }
 
 @(private)
-measure_h :: proc(ui: ^Context, node_idx: i32) {
+measure_h :: proc(ui: ^UI, node_idx: i32) {
 	node := &ui.nodes[node_idx]
 	for child_idx := node.first; child_idx >= 0; child_idx = ui.nodes[child_idx].next {
 		if .Layer in ui.nodes[child_idx].flags do continue
@@ -655,7 +670,8 @@ measure_h :: proc(ui: ^Context, node_idx: i32) {
 			}
 		}
 
-		if image_size, intrinsic := intrinsic_size(ui, node); intrinsic && node.box.height.kind == .Fit {
+		image_size, intrinsic := intrinsic_size(ui, node)
+		if intrinsic && node.box.height.kind == .Fit {
 			pref = image_size.y
 			if image_size.x > 0 && node.w > 0 {
 				inner_w := max(0, node.w - node.box.padding.left - node.box.padding.right)
@@ -664,9 +680,7 @@ measure_h :: proc(ui: ^Context, node_idx: i32) {
 			min_size = pref
 		}
 
-		if .Scroll_Y in node.flags {
-			min_size = 0
-		}
+		if .Scroll_Y in node.flags do min_size = 0
 	}
 
 	pref += padding
@@ -685,7 +699,7 @@ measure_h :: proc(ui: ^Context, node_idx: i32) {
 }
 
 @(private)
-grid_rows :: proc(ui: ^Context, node: ^Node) -> []f32 {
+grid_rows :: proc(ui: ^UI, node: ^Node) -> []f32 {
 	column_count := max(1, len(node.tracks))
 	rows := make([dynamic]f32, 0, 8, ui.temp)
 
@@ -706,19 +720,15 @@ grid_rows :: proc(ui: ^Context, node: ^Node) -> []f32 {
 		started = true
 		row_h = max(row_h, child.pref_h)
 		column += span
-		if column >= column_count {
-			column = 0
-		}
+		if column >= column_count do column = 0
 	}
 
-	if started {
-		append(&rows, row_h)
-	}
+	if started do append(&rows, row_h)
 	return rows[:]
 }
 
 @(private)
-wrap_height :: proc(ui: ^Context, node: ^Node, inner: f32, place_children: bool) -> f32 {
+wrap_height :: proc(ui: ^UI, node: ^Node, inner: f32, place_children: bool) -> f32 {
 	total: f32
 	line_total := 0
 	row_gap := row_gap_of(node)
@@ -747,15 +757,15 @@ wrap_height :: proc(ui: ^Context, node: ^Node, inner: f32, place_children: bool)
 			if line_count > 0 {
 				add += node.box.gap
 			}
-			if line_count > 0 && used + add > inner + 0.01 do break
+			if line_count > 0 && used + add > inner + 0.01 {
+				break
+			}
 
 			used += add
 			line_count += 1
 
 			child_h := child.pref_h
-			if place_children {
-				child_h = child.h
-			}
+			if place_children do child_h = child.h
 			line_h = max(line_h, child_h)
 
 			last = child_idx
@@ -794,9 +804,7 @@ wrap_height :: proc(ui: ^Context, node: ^Node, inner: f32, place_children: bool)
 			y += line_h + row_gap
 		}
 
-		if line_total > 0 {
-			total += row_gap
-		}
+		if line_total > 0 do total += row_gap
 		total += line_h
 		line_total += 1
 	}
@@ -805,9 +813,8 @@ wrap_height :: proc(ui: ^Context, node: ^Node, inner: f32, place_children: bool)
 
 @(private)
 starts_rtl :: proc(node: ^Node) -> bool {
-	if node.kind != .Text {
-		return false
-	}
+	if node.kind != .Text do return false
+
 	if node.layout != nil && len(node.layout.lines) > 0 {
 		return node.layout.lines[0].rtl
 	}
@@ -831,7 +838,7 @@ align_off :: proc(align: Align, space, size: f32) -> f32 {
 }
 
 @(private)
-distribute_h :: proc(ui: ^Context, node_idx: i32) {
+distribute_h :: proc(ui: ^UI, node_idx: i32) {
 	node := &ui.nodes[node_idx]
 	if node.kind == .Text do return
 
@@ -856,9 +863,7 @@ distribute_h :: proc(ui: ^Context, node_idx: i32) {
 
 			span := clamp(child.box.span, 1, column_count)
 			if column + span > column_count || (started && column == 0) {
-				if started {
-					row += 1
-				}
+				if started do row += 1
 				column = 0
 			}
 			started = true
@@ -869,12 +874,17 @@ distribute_h :: proc(ui: ^Context, node_idx: i32) {
 			}
 
 			stretch := node.box.align == .Stretch
-			child.h = cross_size(child, child.box.height, child.pref_h, child.min_h, row_h, stretch)
+			child.h = cross_size(
+				child,
+				child.box.height,
+				child.pref_h,
+				child.min_h,
+				row_h,
+				stretch,
+			)
 
 			column += span
-			if column >= column_count {
-				column = 0
-			}
+			if column >= column_count do column = 0
 		}
 	} else if node.box.dir == .Column {
 		sizes := make([]f32, count, ui.temp)
@@ -918,7 +928,14 @@ distribute_h :: proc(ui: ^Context, node_idx: i32) {
 			child := &ui.nodes[child_idx]
 			if !in_flow(child) do continue
 
-			child.h = cross_size(child, child.box.height, child.pref_h, child.min_h, child.pref_h, false)
+			child.h = cross_size(
+				child,
+				child.box.height,
+				child.pref_h,
+				child.min_h,
+				child.pref_h,
+				false,
+			)
 		}
 	} else {
 		stretch := node.box.align == .Stretch
@@ -926,7 +943,14 @@ distribute_h :: proc(ui: ^Context, node_idx: i32) {
 			child := &ui.nodes[child_idx]
 			if !in_flow(child) do continue
 
-			child.h = cross_size(child, child.box.height, child.pref_h, child.min_h, inner, stretch)
+			child.h = cross_size(
+				child,
+				child.box.height,
+				child.pref_h,
+				child.min_h,
+				inner,
+				stretch,
+			)
 		}
 	}
 
@@ -942,9 +966,10 @@ distribute_h :: proc(ui: ^Context, node_idx: i32) {
 }
 
 @(private)
-place :: proc(ui: ^Context, node_idx: i32) {
+place :: proc(ui: ^UI, node_idx: i32) {
 	node := &ui.nodes[node_idx]
 	if node.kind == .Text do return
+	if .Rows in node.flags && rows_place(ui, node_idx) do return
 
 	padding_left := node.box.padding.left
 	padding_top := node.box.padding.top
@@ -999,9 +1024,7 @@ place :: proc(ui: ^Context, node_idx: i32) {
 			child.y = y + align_off(node.box.align, row_h, child.h)
 
 			column += span
-			if column >= column_count {
-				column = 0
-			}
+			if column >= column_count do column = 0
 		}
 	} else if node.box.dir == .Row && node.box.wrap {
 		wrap_height(ui, node, inner_w, true)
@@ -1024,9 +1047,7 @@ place :: proc(ui: ^Context, node_idx: i32) {
 		}
 
 		space := inner_h
-		if is_row {
-			space = inner_w
-		}
+		if is_row do space = inner_w
 		free := space - used
 
 		offset: f32
@@ -1080,19 +1101,30 @@ place :: proc(ui: ^Context, node_idx: i32) {
 		if .Layer in child.flags do continue
 
 		if child.box.position == .Absolute {
-			child.x = node.x + child.box.anchor.x * node.w - child.box.pivot.x * child.w + child.box.offset.x
-			child.y = node.y + child.box.anchor.y * node.h - child.box.pivot.y * child.h + child.box.offset.y
+			child.x =
+				node.x +
+				child.box.anchor.x * node.w -
+				child.box.pivot.x * child.w +
+				child.box.offset.x
+			child.y =
+				node.y +
+				child.box.anchor.y * node.h -
+				child.box.pivot.y * child.h +
+				child.box.offset.y
 		}
 		move_child(ui, node, child)
 		if child.box.position != .Absolute && node.scroll != {} {
 			shift_tree(ui, child_idx, -node.scroll)
+		}
+		if child.box.position == .Sticky {
+			stick(ui, node_idx, child)
 		}
 		place(ui, child_idx)
 	}
 }
 
 @(private)
-move_child :: proc(ui: ^Context, node, child: ^Node) {
+move_child :: proc(ui: ^UI, node, child: ^Node) {
 	if .Position in transition_properties(child.box.transition) {
 		values := [2]f32{child.x - node.x, child.y - node.y}
 		shown := layout_tween(ui, child, POSITION_TAG, values[:], .Position)
@@ -1103,13 +1135,40 @@ move_child :: proc(ui: ^Context, node, child: ^Node) {
 	child.y += child.box.translate.y
 }
 
+// Holds a sticky child at the top of the nearest scroll area until its parent's end, or the next
+// sticky sibling, pushes it out.
 @(private)
-shift_tree :: proc(ui: ^Context, node_idx: i32, delta: Vec2) {
+stick :: proc(ui: ^UI, parent_idx: i32, child: ^Node) {
+	scroller := parent_idx
+	for scroller >= 0 && !(.Scroll_Y in ui.nodes[scroller].flags) {
+		scroller = ui.nodes[scroller].parent
+	}
+	if scroller < 0 do return
+
+	parent := &ui.nodes[parent_idx]
+	top := ui.nodes[scroller].y
+	end := parent.y + parent.h
+	if scroller == parent_idx {
+		end = parent.y - parent.scroll.y + parent.content_h
+	}
+	bottom := end - parent.box.padding.bottom - child.h
+	for next_idx := child.next; next_idx >= 0; next_idx = ui.nodes[next_idx].next {
+		next := &ui.nodes[next_idx]
+		if next.box.position != .Sticky do continue
+
+		bottom = min(bottom, next.y - parent.scroll.y - parent.box.gap - child.h)
+		break
+	}
+	child.y = max(child.y, min(top, bottom))
+}
+
+@(private)
+shift_tree :: proc(ui: ^UI, node_idx: i32, delta: Vec2) {
 	ui.nodes[node_idx].x += delta.x
 	ui.nodes[node_idx].y += delta.y
 }
 
-layout :: proc(ui: ^Context) {
+layout :: proc(ui: ^UI) {
 	zone(.Layout)
 
 	if len(ui.nodes) == 0 do return
@@ -1128,18 +1187,69 @@ layout :: proc(ui: ^Context) {
 	root.x = 0
 	root.y = 0
 	place(ui, 0)
+	if ui.rtl do mirror_tree(ui, 0)
 
 	for layer in ui.layers {
 		layout_layer(ui, layer)
+		if ui.rtl do mirror_tree(ui, layer.node)
+	}
+}
+
+// Flips a placed subtree around its root's vertical centre line, leaving text inside each box as is.
+// Layers inside it are skipped: they get their own pass once placed.
+@(private)
+mirror_tree :: proc(ui: ^UI, root_idx: i32) {
+	mirror_sides :: proc(node: ^Node) {
+		node.box.padding.left, node.box.padding.right =
+			node.box.padding.right, node.box.padding.left
+		sides := &node.box.border_sides
+		sides.left, sides.right = sides.right, sides.left
+	}
+
+	root := &ui.nodes[root_idx]
+	axis := 2 * root.x + root.w
+	mirror_sides(root)
+	end := root.end
+	for node_idx := root_idx + 1; node_idx <= end; node_idx += 1 {
+		node := &ui.nodes[node_idx]
+		if .Layer in node.flags {
+			node_idx = node.end
+			continue
+		}
+		node.x = axis - node.x - node.w
+		mirror_sides(node)
+	}
+}
+
+// Moves every edge onto a device pixel, so 1 px borders and lines stay crisp and text starts on
+// a pixel at any scale. Both edges round on their own, so neighbours that touch keep touching.
+@(private)
+snap_to_pixels :: proc(ui: ^UI) {
+	density: f32 = 1
+	if ui.density > 0 do density = ui.density
+	for &node in ui.nodes {
+		left := math.round(node.x * density) / density
+		top := math.round(node.y * density) / density
+		// Text keeps its measured size so a rounded-down width never rewraps it.
+		if node.kind != .Text {
+			if node.w > 0 {
+				right := math.round((node.x + node.w) * density) / density
+				node.w = right - left
+			}
+			if node.h > 0 {
+				bottom := math.round((node.y + node.h) * density) / density
+				node.h = bottom - top
+			}
+		}
+		node.x = left
+		node.y = top
 	}
 }
 
 @(private)
-find_node :: proc(ui: ^Context, id: Id) -> i32 {
+find_node :: proc(ui: ^UI, id: Id) -> i32 {
 	for node, node_idx in ui.nodes {
-		if node.id == id {
-			return i32(node_idx)
-		}
+		if node.id == id do return i32(node_idx)
 	}
 	return -1
 }
@@ -1152,7 +1262,7 @@ LAYER_MARGIN :: 8
 LAYER_MIN_HEIGHT :: 40
 
 @(private)
-layout_layer :: proc(ui: ^Context, layer: Layer) {
+layout_layer :: proc(ui: ^UI, layer: Layer) {
 	node_idx := layer.node
 	margin: f32 = LAYER_MARGIN
 	view_w := ui.size.x
@@ -1166,7 +1276,7 @@ layout_layer :: proc(ui: ^Context, layer: Layer) {
 	if anchor.to != 0 {
 		if anchor_idx := find_node(ui, anchor.to); anchor_idx >= 0 {
 			anchor_rect = node_rect(&ui.nodes[anchor_idx])
-		} else if previous, ok := ui.previous[anchor.to]; ok {
+		} else if previous, ok := prev_get(ui, anchor.to); ok {
 			anchor_rect = previous.rect
 		}
 	}
@@ -1195,6 +1305,20 @@ layout_layer :: proc(ui: ^Context, layer: Layer) {
 		h = view_h
 	case .Point, .Rect:
 		side := anchor.side
+		if ui.rtl {
+			#partial switch side {
+			case .Left:
+				side = .Right
+			case .Right:
+				side = .Left
+			}
+			#partial switch anchor.align {
+			case .Start:
+				anchor.align = .End
+			case .End:
+				anchor.align = .Start
+			}
+		}
 		if anchor.mode == .Point {
 			anchor_rect = {anchor.rect.x, anchor.rect.y, 0, 0}
 		}
@@ -1216,7 +1340,8 @@ layout_layer :: proc(ui: ^Context, layer: Layer) {
 			.Right  = .Left,
 			.Left   = .Right,
 		}
-		size := side == .Bottom || side == .Top ? h : w
+		size := w
+		if side == .Bottom || side == .Top do size = h
 		other := opposite[side]
 		if size > space[side] {
 			switch anchor.placement {
@@ -1231,7 +1356,8 @@ layout_layer :: proc(ui: ^Context, layer: Layer) {
 			case .Shift:
 			}
 		}
-		shift := anchor.placement == .Shift || (anchor.placement == .Flip_Shift && size > space[side])
+		shift :=
+			anchor.placement == .Shift || (anchor.placement == .Flip_Shift && size > space[side])
 
 		switch side {
 		case .Bottom:
@@ -1273,6 +1399,7 @@ layout_layer :: proc(ui: ^Context, layer: Layer) {
 			case .End:
 				y = anchor_rect.y + anchor_rect.h - h
 			}
+			y += anchor.cross
 		}
 
 		x = clamp(x, margin, max(margin, view_w - margin - w))

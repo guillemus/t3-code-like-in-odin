@@ -29,6 +29,7 @@ Glyph_Store :: struct {
 	bands:       [dynamic]u32,
 	glyphs:      map[u64]Vector_Glyph,
 	colors:      map[u64]Vector_Glyph,
+	gen:         u64,
 	curves_sent: int,
 	bands_sent:  int,
 	curves_cap:  int,
@@ -61,8 +62,12 @@ glyph_store_init :: proc(store: ^Glyph_Store) {
 	store.bands = make([dynamic]u32, 0, 1 << 15)
 	store.glyphs = make(map[u64]Vector_Glyph, 1024)
 	store.colors = make(map[u64]Vector_Glyph, 64)
-	scratch.curves = make([dynamic]Curve, 0, 256)
-	scratch.band = make([dynamic]Band_Entry, 0, 256)
+	if scratch.curves == nil {
+		scratch.curves = make([dynamic]Curve, 0, 256)
+	}
+	if scratch.band == nil {
+		scratch.band = make([dynamic]Band_Entry, 0, 256)
+	}
 }
 
 glyph_store_destroy :: proc(store: ^Glyph_Store) {
@@ -70,8 +75,10 @@ glyph_store_destroy :: proc(store: ^Glyph_Store) {
 	delete(store.bands)
 	delete(store.glyphs)
 	delete(store.colors)
+	// The scratch is shared by every window's store; appends make it again if another still draws.
 	delete(scratch.curves)
 	delete(scratch.band)
+	scratch = {}
 	colr_scratch_destroy()
 }
 
@@ -82,6 +89,7 @@ glyph_store_reset :: proc(store: ^Glyph_Store) {
 	clear(&store.colors)
 	store.curves_sent = 0
 	store.bands_sent = 0
+	store.gen += 1
 }
 
 glyph_store_begin_frame :: proc(store: ^Glyph_Store) {
@@ -91,7 +99,13 @@ glyph_store_begin_frame :: proc(store: ^Glyph_Store) {
 }
 
 glyph_store_upload :: proc(renderer: ^Renderer, store: ^Glyph_Store) {
-	upload :: proc(renderer: ^Renderer, which: i32, data: rawptr, elem_size, count: int, sent, buffer_cap: ^int) {
+	upload :: proc(
+		renderer: ^Renderer,
+		which: i32,
+		data: rawptr,
+		elem_size, count: int,
+		sent, buffer_cap: ^int,
+	) {
 		if count == sent^ do return
 
 		if count > buffer_cap^ {
@@ -102,7 +116,14 @@ glyph_store_upload :: proc(renderer: ^Renderer, store: ^Glyph_Store) {
 		unsent_offset := sent^ * elem_size
 		unsent_data := rawptr(uintptr(data) + uintptr(unsent_offset))
 		unsent_bytes := (count - sent^) * elem_size
-		gpu_storage_upload(renderer, which, unsent_offset, unsent_data, unsent_bytes, buffer_cap^ * elem_size)
+		gpu_storage_upload(
+			renderer,
+			&renderer.storage[which],
+			unsent_offset,
+			unsent_data,
+			unsent_bytes,
+			buffer_cap^ * elem_size,
+		)
 		sent^ = count
 	}
 
@@ -126,16 +147,21 @@ glyph_store_upload :: proc(renderer: ^Renderer, store: ^Glyph_Store) {
 	)
 }
 
-vector_glyph :: proc(renderer: ^Renderer, font: int, glyph: u32) -> (vector: Vector_Glyph, ok, pending: bool) {
+vector_glyph :: proc(
+	renderer: ^Renderer,
+	font: int,
+	glyph: u32,
+) -> (
+	vector: Vector_Glyph,
+	ok, pending: bool,
+) {
 	store := &renderer.store
 	key := u64(font) << 48 | u64(glyph)
 	if cached, found := store.glyphs[key]; found {
 		return cached, cached.base != NO_VECTOR, false
 	}
 
-	if raster_budget_spent(renderer) {
-		return {}, false, true
-	}
+	if raster_budget_spent(renderer) do return {}, false, true
 
 	sched_unit_begin(&renderer.sched, UNIT_GLYPH)
 	defer sched_unit_end(&renderer.sched)
@@ -144,7 +170,12 @@ vector_glyph :: proc(renderer: ^Renderer, font: int, glyph: u32) -> (vector: Vec
 	return vector, vector.base != NO_VECTOR, false
 }
 
-vector_glyph_build :: proc(store: ^Glyph_Store, font: int, face: ^Face, glyph: u32) -> Vector_Glyph {
+vector_glyph_build :: proc(
+	store: ^Glyph_Store,
+	font: int,
+	face: ^Face,
+	glyph: u32,
+) -> Vector_Glyph {
 	key := u64(font) << 48 | u64(glyph)
 	if cached, found := store.glyphs[key]; found {
 		return cached
@@ -186,9 +217,7 @@ OUTLINE_FUNCS := freetype.FT_Outline_Funcs {
 		decompose := (^Decompose)(user)
 		context = decompose.ctx
 
-		if decompose.open {
-			close_contour(decompose)
-		}
+		if decompose.open do close_contour(decompose)
 
 		point := [2]f32{f32(to.x), f32(to.y)} * decompose.scale
 		decompose.start = point
@@ -249,9 +278,7 @@ build_vector :: proc(store: ^Glyph_Store, outline: Outline, scale: f32) -> Vecto
 		return {base = NO_VECTOR}
 	}
 
-	if decompose.open {
-		close_contour(&decompose)
-	}
+	if decompose.open do close_contour(&decompose)
 
 	if len(curves) == 0 {
 		resize(&store.curves, curves_start)
@@ -289,17 +316,21 @@ build_vector :: proc(store: ^Glyph_Store, outline: Outline, scale: f32) -> Vecto
 		across := 1 - axis
 		band_size := (bbox_max[across] - bbox_min[across]) / f32(band_count)
 
-		for band_index in 0 ..< band_count {
-			band_start := bbox_min[across] + f32(band_index) * band_size - BAND_EPSILON
+		for band_idx in 0 ..< band_count {
+			band_start := bbox_min[across] + f32(band_idx) * band_size - BAND_EPSILON
 			band_end := band_start + band_size + 2 * BAND_EPSILON
 			clear(&scratch.band)
 
 			for curve in curves {
-				if curve.p1[across] == curve.p2[across] && curve.p2[across] == curve.p3[across] do continue
+				if curve.p1[across] == curve.p2[across] && curve.p2[across] == curve.p3[across] {
+					continue
+				}
 
 				curve_low := min(curve.p1[across], curve.p2[across], curve.p3[across])
 				curve_high := max(curve.p1[across], curve.p2[across], curve.p3[across])
-				if curve_high < band_start || curve_low > band_end do continue
+				if curve_high < band_start || curve_low > band_end {
+					continue
+				}
 
 				entry := Band_Entry {
 					key = max(curve.p1[axis], curve.p2[axis], curve.p3[axis]),
@@ -310,9 +341,9 @@ build_vector :: proc(store: ^Glyph_Store, outline: Outline, scale: f32) -> Vecto
 
 			slice.sort_by(scratch.band[:], proc(a, b: Band_Entry) -> bool {return a.key > b.key})
 
-			header := headers_start + 2 * (axis * band_count + band_index)
-			store.bands[header] = u32(len(store.bands))
-			store.bands[header + 1] = u32(len(scratch.band))
+			header_idx := headers_start + 2 * (axis * band_count + band_idx)
+			store.bands[header_idx] = u32(len(store.bands))
+			store.bands[header_idx + 1] = u32(len(scratch.band))
 
 			for entry in scratch.band {
 				append(&store.bands, entry.at)
@@ -347,7 +378,9 @@ emit :: proc(store: ^Glyph_Store, p1, p2, p3: [2]f32) {
 @(private = "file")
 cubic_to_quads :: proc(store: ^Glyph_Store, p0, p1, p2, p3: [2]f32) {
 	third_difference := p3 - 3 * p2 + 3 * p1 - p0
-	difference_length := math.sqrt(third_difference.x * third_difference.x + third_difference.y * third_difference.y)
+	difference_length := math.sqrt(
+		third_difference.x * third_difference.x + third_difference.y * third_difference.y,
+	)
 	error_bound := difference_length * (math.SQRT_THREE / 36)
 	pieces_needed := int(math.ceil(math.cbrt(error_bound / CUBIC_TOLERANCE)))
 	piece_count := clamp(pieces_needed, 1, MAX_CUBIC_SPLIT)

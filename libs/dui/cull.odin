@@ -3,61 +3,51 @@ package dui
 import "base:runtime"
 
 @(private)
-focus_within :: proc(ui: ^Context, id: Id) -> bool {
+focus_within :: proc(ui: ^UI, id: Id) -> bool {
 	return within(ui, ui.focus, id)
 }
 
 @(private)
-within :: proc(ui: ^Context, node_id, id: Id) -> bool {
+within :: proc(ui: ^UI, node_id, id: Id) -> bool {
 	ancestor_id := node_id
 	for _ in 0 ..< 256 {
-		if ancestor_id == 0 {
-			return false
-		}
-		if ancestor_id == id {
-			return true
-		}
+		if ancestor_id == 0 do return false
+		if ancestor_id == id do return true
 
-		previous, ok := ui.previous[ancestor_id]
-		if !ok {
-			return false
-		}
+		previous, ok := prev_get(ui, ancestor_id)
+		if !ok do return false
+
 		ancestor_id = previous.parent
 	}
 	return false
 }
 
 @(private)
-try_cull :: proc(ui: ^Context, id: Id, box: Box) -> bool {
-	if ui.cull_disabled || ui.no_cull || box.position == .Absolute {
+try_cull :: proc(ui: ^UI, id: Id, box: Box) -> bool {
+	if ui.cull_disabled || ui.no_cull || box.position == .Absolute || box.position == .Sticky {
 		return false
 	}
 
-	if previous, ok := ui.previous[id]; ok && .Layer in previous.flags {
+	painted := prev_build(ui, id)
+	if painted >= 0 && .Layer in ui.previous[painted].flags {
 		return false
 	}
-	if id in ui.uncull {
-		return false
-	}
+	if id in ui.uncull do return false
 
-	remembered, remembered_ok := ui.remembered[id]
-	if !remembered_ok {
-		return false
-	}
+	remembered, remembered_ok := remembered_get(ui, id, painted)
+	if !remembered_ok do return false
 
 	parent_idx := ui.stack[len(ui.stack) - 1]
 	parent_id := ui.nodes[parent_idx].id
-	parent_remembered, parent_ok := ui.remembered[parent_id]
-	if !parent_ok {
-		return false
-	}
+	parent_remembered, parent_ok := remembered_get(ui, parent_id, prev_find(ui, parent_id))
+	if !parent_ok do return false
 
 	parent_resized := abs(parent_remembered.rect.w - remembered.parent_width) > 0.5
-	if parent_resized {
-		return false
-	}
+	if parent_resized do return false
 
-	scroller, scroll_offset := current_scroller(ui)
+	scroller, scroll_offset, rows := current_scroller(ui)
+	// A rows list builds only rows near its view, and their place moves as it measures them.
+	if rows do return false
 	rect := remembered.rect
 	if remembered.scroller == scroller {
 		rect.x -= scroll_offset.x - remembered.scroll_offset.x
@@ -68,18 +58,14 @@ try_cull :: proc(ui: ^Context, id: Id, box: Box) -> bool {
 	margin := max(clip.h, 200)
 	near_y := rect.y + rect.h >= clip.y - margin && rect.y <= clip.y + clip.h + margin
 	near_x := rect.x + rect.w >= clip.x - margin && rect.x <= clip.x + clip.w + margin
-	if near_y && near_x {
-		return false
-	}
+	if near_y && near_x do return false
 
 	if ui.focus != 0 && focus_within(ui, id) {
 		return false
 	}
 
 	for pin in ui.sel_pins {
-		if within(ui, pin, id) {
-			return false
-		}
+		if within(ui, pin, id) do return false
 	}
 
 	width := box.width
@@ -87,6 +73,8 @@ try_cull :: proc(ui: ^Context, id: Id, box: Box) -> bool {
 		width = fixed(rect.w)
 	}
 
+	// Painted last frame, so only the frame's record had it: culled, it must outlive that.
+	if painted_whole(ui, painted) do ui.remembered[id] = remembered
 	ui.culled[id] = true
 	ui.last_id = id
 
@@ -130,9 +118,8 @@ try_cull :: proc(ui: ^Context, id: Id, box: Box) -> bool {
 
 @(private)
 grid_column_count :: proc(node: ^Node) -> i32 {
-	if .Grid not_in node.flags {
-		return 0
-	}
+	if .Grid not_in node.flags do return 0
+
 	return i32(len(node.box.columns))
 }
 
@@ -150,7 +137,7 @@ grid_run_height :: proc(run: ^Grid_Run, row_gap: f32) -> f32 {
 
 @(private)
 merge_grid_cell :: proc(
-	ui: ^Context,
+	ui: ^UI,
 	parent_idx: i32,
 	id: Id,
 	span: int,
@@ -170,9 +157,7 @@ merge_grid_cell :: proc(
 	extends_run := spacer_idx >= 0 && ui.nodes[spacer_idx].grid_run > 0
 	if !extends_run {
 		starts_row := ui.nodes[parent_idx].grid_column == 0
-		if !starts_row {
-			return -1, false
-		}
+		if !starts_row do return -1, false
 
 		spacer_box := Box {
 			width  = grow(),
@@ -219,9 +204,11 @@ merge_grid_cell :: proc(
 }
 
 @(private)
-split_grid_run :: proc(ui: ^Context, parent_idx: i32) {
+split_grid_run :: proc(ui: ^UI, parent_idx: i32) {
 	spacer_idx := ui.nodes[parent_idx].last
-	if spacer_idx < 0 || ui.nodes[spacer_idx].grid_run == 0 do return
+	if spacer_idx < 0 || ui.nodes[spacer_idx].grid_run == 0 {
+		return
+	}
 
 	spacer := &ui.nodes[spacer_idx]
 	run := &ui.grid_runs[spacer.grid_run - 1]
@@ -269,10 +256,12 @@ split_grid_run :: proc(ui: ^Context, parent_idx: i32) {
 }
 
 @(private)
-advance_grid_column :: proc(ui: ^Context, parent_idx: i32, child_idx: i32) {
+advance_grid_column :: proc(ui: ^UI, parent_idx: i32, child_idx: i32) {
 	parent_node := &ui.nodes[parent_idx]
 	column_count := grid_column_count(parent_node)
-	if column_count == 0 || !in_flow(&ui.nodes[child_idx]) do return
+	if column_count == 0 || !in_flow(&ui.nodes[child_idx]) {
+		return
+	}
 
 	span := clamp(i32(ui.nodes[child_idx].box.span), 1, column_count)
 	if parent_node.grid_column + span > column_count {
@@ -282,19 +271,20 @@ advance_grid_column :: proc(ui: ^Context, parent_idx: i32, child_idx: i32) {
 }
 
 @(private)
-merge_culled :: proc(ui: ^Context, parent_idx: i32, width: Size, rect: Rect) -> (i32, bool) {
+merge_culled :: proc(ui: ^UI, parent_idx: i32, width: Size, rect: Rect) -> (i32, bool) {
 	parent_node := &ui.nodes[parent_idx]
 	is_grid := .Grid in parent_node.flags
-	is_plain_column := parent_node.box.dir == .Column && !parent_node.box.wrap && parent_node.box.justify != .Between
+	is_plain_column :=
+		parent_node.box.dir == .Column &&
+		!parent_node.box.wrap &&
+		parent_node.box.justify != .Between
 	if is_grid || !is_plain_column || parent_node.last < 0 {
 		return -1, false
 	}
 
 	spacer_idx := parent_node.last
 	spacer := &ui.nodes[spacer_idx]
-	if .Culled not_in spacer.flags {
-		return -1, false
-	}
+	if .Culled not_in spacer.flags do return -1, false
 
 	if spacer.box.width != width {
 		spacer_width, _ := apply_size(spacer.box.width, 0, 0)
@@ -307,22 +297,19 @@ merge_culled :: proc(ui: ^Context, parent_idx: i32, width: Size, rect: Rect) -> 
 }
 
 @(private)
-current_scroller :: proc(ui: ^Context) -> (Id, Vec2) {
+current_scroller :: proc(ui: ^UI) -> (id: Id, offset: Vec2, rows: bool) {
 	for stack_pos := len(ui.stack) - 1; stack_pos >= 0; stack_pos -= 1 {
-		node := &ui.nodes[ui.stack[stack_pos]]
-		if .Scroll_Y in node.flags {
-			return node.id, node.scroll
-		}
+		node_idx := ui.stack[stack_pos]
+		node := &ui.nodes[node_idx]
+		if .Scroll_Y in node.flags do return node.id, node.scroll, .Rows in node.flags
 	}
-	return 0, {}
+	return 0, {}, false
 }
 
 @(private)
-enter_or_cull :: proc(ui: ^Context, box: Box, loc: runtime.Source_Code_Location) -> bool {
+enter_or_cull :: proc(ui: ^UI, box: Box, loc: runtime.Source_Code_Location) -> bool {
 	id := make_id(ui, loc, box.key)
-	if try_cull(ui, id, box) {
-		return false
-	}
+	if try_cull(ui, id, box) do return false
 
 	if box.select_text {
 		region_begin(ui, id, box)
@@ -334,7 +321,7 @@ enter_or_cull :: proc(ui: ^Context, box: Box, loc: runtime.Source_Code_Location)
 }
 
 @(private)
-check_culled :: proc(ui: ^Context) {
+check_culled :: proc(ui: ^UI) {
 	zone(.Cull_Check)
 
 	clear(&ui.uncull)
@@ -399,6 +386,6 @@ run_item_rect :: proc(
 	return item_rect
 }
 
-culled_count :: proc(ui: ^Context) -> int {
+culled_count :: proc(ui: ^UI) -> int {
 	return len(ui.culled)
 }

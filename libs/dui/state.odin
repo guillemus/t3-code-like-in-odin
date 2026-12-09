@@ -4,24 +4,23 @@ State_Entry :: struct {
 	data:    rawptr,
 	type:    typeid,
 	frame:   u64,
-	destroy: proc(ui: ^Context, data: rawptr),
+	destroy: proc(ui: ^UI, data: rawptr),
 	path:    [16]Id,
 	depth:   int,
 }
 
 @(private)
-state_path :: proc(ui: ^Context, entry: ^State_Entry) {
+state_path :: proc(ui: ^UI, entry: ^State_Entry) {
 	entry.depth = min(len(ui.stack), len(entry.path))
 	for depth_idx in 0 ..< entry.depth {
-		entry.path[depth_idx] = ui.nodes[ui.stack[depth_idx]].id
+		node_idx := ui.stack[depth_idx]
+		entry.path[depth_idx] = ui.nodes[node_idx].id
 	}
 }
 
 @(private)
-state_hidden :: proc(ui: ^Context, entry: ^State_Entry) -> bool {
-	if len(ui.culled) == 0 {
-		return false
-	}
+state_hidden :: proc(ui: ^UI, entry: ^State_Entry) -> bool {
+	if len(ui.culled) == 0 do return false
 
 	for depth_idx in 0 ..< entry.depth {
 		if entry.path[depth_idx] in ui.culled {
@@ -32,10 +31,10 @@ state_hidden :: proc(ui: ^Context, entry: ^State_Entry) -> bool {
 }
 
 get_state :: proc(
-	ui: ^Context,
+	ui: ^UI,
 	id: Id,
 	$T: typeid,
-	destroy: proc(ui: ^Context, data: rawptr) = nil,
+	destroy: proc(ui: ^UI, data: rawptr) = nil,
 ) -> (
 	state: ^T,
 	fresh: bool,
@@ -64,21 +63,22 @@ get_state :: proc(
 }
 
 @(private)
-keep_state :: proc(ui: ^Context, id: Id) {
+keep_state :: proc(ui: ^UI, id: Id) {
 	if entry, ok := &ui.states[id]; ok {
 		entry.frame = ui.frame
 		state_path(ui, entry)
 	}
 }
 
-peek_state :: proc(ui: ^Context, id: Id, $T: typeid) -> ^T {
+peek_state :: proc(ui: ^UI, id: Id, $T: typeid) -> ^T {
 	if entry, ok := ui.states[id]; ok && entry.type == T {
 		return (^T)(entry.data)
 	}
+
 	return nil
 }
 
-state :: proc(ui: ^Context, $T: typeid, loc := #caller_location) -> ^T {
+state :: proc(ui: ^UI, $T: typeid, loc := #caller_location) -> ^T {
 	scope_hash := mix(u64(current_scope(ui)), loc_hash(loc))
 	state_hash := mix(scope_hash, 0x5717e)
 
@@ -86,7 +86,7 @@ state :: proc(ui: ^Context, $T: typeid, loc := #caller_location) -> ^T {
 	return call_state
 }
 
-state_free :: proc(ui: ^Context, entry: ^State_Entry) {
+state_free :: proc(ui: ^UI, entry: ^State_Entry) {
 	if entry.destroy != nil {
 		entry.destroy(ui, entry.data)
 	}
@@ -95,13 +95,11 @@ state_free :: proc(ui: ^Context, entry: ^State_Entry) {
 	entry.data = nil
 }
 
-gc_states :: proc(ui: ^Context) {
+gc_states :: proc(ui: ^UI) {
 	dead_ids := make([dynamic]Id, 0, 8, ui.temp)
 	for id, &entry in ui.states {
 		is_dead := entry.frame < ui.frame && !state_hidden(ui, &entry)
-		if is_dead {
-			append(&dead_ids, id)
-		}
+		if is_dead do append(&dead_ids, id)
 	}
 
 	for id in dead_ids {

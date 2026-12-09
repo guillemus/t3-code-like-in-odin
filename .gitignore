@@ -9,3 +9,4 @@ mise.local.toml
 *.pdb
 *.o
 libs/dui/libdui.a
+tmp/

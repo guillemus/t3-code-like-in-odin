@@ -21,6 +21,10 @@ Glyph :: enum u8 {
 	Ring,
 	Dot,
 	Pulse,
+	Clock,
+	Alert,
+	Keyboard,
+	Corner_Down,
 }
 
 Glyph_Draw :: struct {
@@ -28,7 +32,7 @@ Glyph_Draw :: struct {
 	color: dui.Color,
 }
 
-glyph :: proc(ui: ^dui.Context, kind: Glyph, size: f32, color: dui.Color, key: u64 = 0, loc := #caller_location) {
+glyph :: proc(ui: ^dui.UI, kind: Glyph, size: f32, color: dui.Color, key: u64 = 0, loc := #caller_location) {
 	data := new(Glyph_Draw, ui.temp)
 	data^ = {kind, color}
 	if kind == .Spinner || kind == .Pulse {
@@ -38,12 +42,12 @@ glyph :: proc(ui: ^dui.Context, kind: Glyph, size: f32, color: dui.Color, key: u
 }
 
 @(private = "file")
-line :: proc(ui: ^dui.Context, a, b: dui.Vec2, w: f32, color: dui.Color) {
+line :: proc(ui: ^dui.UI, a, b: dui.Vec2, w: f32, color: dui.Color) {
 	dui.draw_line(ui, a, b, w, color)
 }
 
 @(private = "file")
-poly :: proc(ui: ^dui.Context, points: []dui.Vec2, w: f32, color: dui.Color, closed := false) {
+poly :: proc(ui: ^dui.UI, points: []dui.Vec2, w: f32, color: dui.Color, closed := false) {
 	for i in 0 ..< len(points) - 1 {
 		line(ui, points[i], points[i + 1], w, color)
 	}
@@ -53,17 +57,17 @@ poly :: proc(ui: ^dui.Context, points: []dui.Vec2, w: f32, color: dui.Color, clo
 }
 
 @(private = "file")
-ring :: proc(ui: ^dui.Context, c: dui.Vec2, r, w: f32, color: dui.Color) {
+ring :: proc(ui: ^dui.UI, c: dui.Vec2, r, w: f32, color: dui.Color) {
 	dui.draw_rect(ui, {c.x - r, c.y - r, 2 * r, 2 * r}, {}, r, color, w)
 }
 
 @(private = "file")
-disc :: proc(ui: ^dui.Context, c: dui.Vec2, r: f32, color: dui.Color) {
+disc :: proc(ui: ^dui.UI, c: dui.Vec2, r: f32, color: dui.Color) {
 	dui.draw_rect(ui, {c.x - r, c.y - r, 2 * r, 2 * r}, color, r)
 }
 
 @(private = "file")
-arc :: proc(ui: ^dui.Context, c: dui.Vec2, r, a0, a1, w: f32, color: dui.Color) {
+arc :: proc(ui: ^dui.UI, c: dui.Vec2, r, a0, a1, w: f32, color: dui.Color) {
 	steps :: 12
 	prev := c + r * dui.Vec2{math.cos(a0), math.sin(a0)}
 	for i in 1 ..= steps {
@@ -75,7 +79,7 @@ arc :: proc(ui: ^dui.Context, c: dui.Vec2, r, a0, a1, w: f32, color: dui.Color) 
 }
 
 @(private = "file")
-draw_glyph :: proc(ui: ^dui.Context, rect: dui.Rect, g: ^Glyph_Draw) {
+draw_glyph :: proc(ui: ^dui.UI, rect: dui.Rect, g: ^Glyph_Draw) {
 	col := g.color
 	s := min(rect.w, rect.h)
 	c := dui.rect_center(rect)
@@ -187,5 +191,37 @@ draw_glyph :: proc(ui: ^dui.Context, rect: dui.Rect, g: ^Glyph_Draw) {
 		a := 0.4 + 0.6 * (0.5 + 0.5 * math.sin(f32(ui.time) * 5))
 		disc(ui, c, s * 0.5, dui.with_alpha(col, u8(f32(col.a) * 0.18 * a)))
 		disc(ui, c, s * 0.25, dui.with_alpha(col, u8(f32(col.a) * a)))
+	case .Clock:
+		ring(ui, c, s * 0.42, t, col)
+		poly(ui, {{c.x, c.y - s * 0.24}, {c.x, c.y}, {c.x + s * 0.18, c.y + s * 0.12}}, t, col)
+	case .Alert:
+		poly(
+			ui,
+			{{c.x, c.y - s * 0.42}, {c.x + s * 0.46, c.y + s * 0.36}, {c.x - s * 0.46, c.y + s * 0.36}},
+			t,
+			col,
+			true,
+		)
+		line(ui, {c.x, c.y - s * 0.1}, {c.x, c.y + s * 0.12}, t, col)
+		disc(ui, {c.x, c.y + s * 0.25}, 0.9, col)
+	case .Keyboard:
+		dui.draw_rect(ui, {c.x - s * 0.5, c.y - s * 0.32, s, s * 0.64}, {}, 2.5, col, t)
+		for i in 0 ..< 3 {
+			disc(ui, {c.x - s * 0.26 + f32(i) * s * 0.26, c.y - s * 0.1}, 0.9, col)
+		}
+		line(ui, {c.x - s * 0.22, c.y + s * 0.14}, {c.x + s * 0.22, c.y + s * 0.14}, t, col)
+	case .Corner_Down:
+		poly(
+			ui,
+			{{c.x + s * 0.4, c.y - s * 0.38}, {c.x + s * 0.4, c.y + s * 0.1}, {c.x - s * 0.4, c.y + s * 0.1}},
+			t,
+			col,
+		)
+		poly(
+			ui,
+			{{c.x - s * 0.14, c.y - s * 0.16}, {c.x - s * 0.4, c.y + s * 0.1}, {c.x - s * 0.14, c.y + s * 0.36}},
+			t,
+			col,
+		)
 	}
 }

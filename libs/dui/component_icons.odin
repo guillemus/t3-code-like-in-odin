@@ -26,7 +26,7 @@ Icon_Draw :: struct {
 	color: Color,
 }
 
-draw_icon :: proc(ui: ^Context, icon: Icon, rect: Rect, color: Color) {
+draw_icon :: proc(ui: ^UI, icon: Icon, rect: Rect, color: Color) {
 	size := min(rect.w, rect.h)
 	origin_x := rect.x + (rect.w - size) / 2
 	origin_y := rect.y + (rect.h - size) / 2
@@ -160,10 +160,22 @@ draw_icon :: proc(ui: ^Context, icon: Icon, rect: Rect, color: Color) {
 		}
 	case .Dot:
 		dot := size * 0.45
-		draw_rect(ui, {origin_x + (size - dot) / 2, origin_y + (size - dot) / 2, dot, dot}, color, dot / 2)
+		draw_rect(
+			ui,
+			{origin_x + (size - dot) / 2, origin_y + (size - dot) / 2, dot, dot},
+			color,
+			dot / 2,
+		)
 	case .Search:
 		lens := size * 0.5
-		draw_rect(ui, {origin_x + size * 0.16, origin_y + size * 0.16, lens, lens}, {}, lens / 2, color, line_width)
+		draw_rect(
+			ui,
+			{origin_x + size * 0.16, origin_y + size * 0.16, lens, lens},
+			{},
+			lens / 2,
+			color,
+			line_width,
+		)
 		draw_line(
 			ui,
 			P(origin_x, origin_y, size, 0.6, 0.6),
@@ -175,7 +187,13 @@ draw_icon :: proc(ui: ^Context, icon: Icon, rect: Rect, color: Color) {
 		dot := size * 0.12
 		for row in 0 ..< 3 {
 			for col in 0 ..< 2 {
-				center := P(origin_x, origin_y, size, 0.38 + f32(col) * 0.24, 0.26 + f32(row) * 0.24)
+				center := P(
+					origin_x,
+					origin_y,
+					size,
+					0.38 + f32(col) * 0.24,
+					0.26 + f32(row) * 0.24,
+				)
 				draw_rect(ui, {center.x - dot / 2, center.y - dot / 2, dot, dot}, color, dot / 2)
 			}
 		}
@@ -193,31 +211,47 @@ draw_icon :: proc(ui: ^Context, icon: Icon, rect: Rect, color: Color) {
 			angle := f32(k) * math.PI / 4
 			center := Vec2{origin_x + size / 2, origin_y + size / 2}
 			ray_dir := Vec2{math.cos(angle), math.sin(angle)}
-			draw_line(ui, center + ray_dir * size * 0.32, center + ray_dir * size * 0.44, line_width * 0.8, color)
+			draw_line(
+				ui,
+				center + ray_dir * size * 0.32,
+				center + ray_dir * size * 0.44,
+				line_width * 0.8,
+				color,
+			)
 		}
 	case .Moon:
 		disc := size * 0.6
-		draw_rect(ui, {origin_x + size * 0.2, origin_y + size * 0.2, disc, disc}, {}, disc / 2, color, line_width)
+		draw_rect(
+			ui,
+			{origin_x + size * 0.2, origin_y + size * 0.2, disc, disc},
+			{},
+			disc / 2,
+			color,
+			line_width,
+		)
 	}
 }
 
 @(private)
-icon_node_draw :: proc(ui: ^Context, node: ^Node) {
+icon_node_draw :: proc(ui: ^UI, node: ^Node) {
 	icon_draw := (^Icon_Draw)(node.draw_data)
 
 	color := icon_draw.color
 	if color.a == 0 {
 		color = node.style.color
 	}
+
 	draw_icon(ui, icon_draw.icon, node_rect(node), color)
 }
 
-icon :: proc(ui: ^Context, icon: Icon, size: f32 = 0, color: Color = {}, loc := #caller_location) {
+icon :: proc(ui: ^UI, icon: Icon, size: f32 = 0, color: Color = {}, loc := #caller_location) {
 	id := make_id(ui, loc)
+
 	size := size
 	if size <= 0 {
 		size = ui.styles.icon_size
 	}
+
 	icon_box := Box {
 		width  = fixed(size),
 		height = fixed(size),
@@ -232,7 +266,7 @@ icon :: proc(ui: ^Context, icon: Icon, size: f32 = 0, color: Color = {}, loc := 
 }
 
 @(private)
-icon_child :: proc(ui: ^Context, parent: Id, tag: u64, icon: Icon, size: f32, color: Color = {}) {
+icon_child :: proc(ui: ^UI, parent: Id, tag: u64, icon: Icon, size: f32, color: Color = {}) {
 	icon_box := Box {
 		width  = fixed(size),
 		height = fixed(size),
@@ -248,7 +282,7 @@ icon_child :: proc(ui: ^Context, parent: Id, tag: u64, icon: Icon, size: f32, co
 
 @(private)
 icon_source :: proc(
-	ui: ^Context,
+	ui: ^UI,
 	parent: Id,
 	tag: u64,
 	icon: Icon,
@@ -278,5 +312,6 @@ icon_source :: proc(
 	case:
 		return false
 	}
+
 	return true
 }

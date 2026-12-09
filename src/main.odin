@@ -1,8 +1,12 @@
 package t3
 
+import "app:agent"
+import "app:config"
+import "app:db"
+import "app:keys"
 import "core:fmt"
 import "core:os"
-import "core:strings"
+import "core:time"
 import "libs:dui"
 
 C_BG :: dui.Color{0x0B, 0x0B, 0x0C, 255}
@@ -23,48 +27,15 @@ C_ACCENT :: dui.Color{0x7C, 0x8C, 0xFF, 255}
 C_GREEN :: dui.Color{0x3F, 0xB9, 0x50, 255}
 C_RED :: dui.Color{0xF8, 0x51, 0x49, 255}
 C_AMBER :: dui.Color{0xD2, 0x99, 0x22, 255}
-C_ADD_BG :: dui.Color{0x3F, 0xB9, 0x50, 30}
-C_DEL_BG :: dui.Color{0xF8, 0x51, 0x49, 30}
-C_HUNK_BG :: dui.Color{0x7C, 0x8C, 0xFF, 22}
 
 HEADER_H :: 52
 COL_MAX :: 768
-DIFF_W :: 460
 SIDEBAR_MIN :: 200
 SIDEBAR_MAX :: 420
 NARROW_W :: 720
 
-MODELS := [?]string{"Claude Opus 5.5", "Claude Sonnet 5.5", "Claude Haiku 5.5", "GPT-5.5 Codex"}
-
-State :: struct {
-	projects:       [dynamic]^Project,
-	selected:       ^Thread,
-	scripts:        []Script,
-	script_next:    int,
-	sidebar_w:      f32,
-	sidebar_open:   bool,
-	narrow:         bool,
-	resizing:       bool,
-	resize_grab:    f32,
-	diff_open:      bool,
-	search:         strings.Builder,
-	search_id:      dui.Id,
-	composer:       strings.Builder,
-	composer_id:    dui.Id,
-	focus_composer: bool,
-	model:          int,
-	plan:           bool,
-	full_access:    bool,
-	worktree:       bool,
-	toast:          string,
-	toast_at:       f64,
-}
-
-toast :: proc(ui: ^dui.Context, s: ^State, text: string) {
-	delete(s.toast)
-	s.toast = strings.clone(text)
-	s.toast_at = ui.time
-}
+KEYMAP_CHECK :: 2.0
+REAP_AFTER :: 15 * time.Minute
 
 button_box :: proc(label: string, active := false, ghost := false, key: u64 = 0) -> dui.Box {
 	fill := C_CARD
@@ -100,7 +71,7 @@ button_box :: proc(label: string, active := false, ghost := false, key: u64 = 0)
 }
 
 icon_button :: proc(
-	ui: ^dui.Context,
+	ui: ^dui.UI,
 	g: Glyph,
 	label: string,
 	size: f32 = 28,
@@ -115,6 +86,21 @@ icon_button :: proc(
 	return dui.interact(ui, ui.last_id).clicked
 }
 
+icon_button_builtin :: proc(
+	ui: ^dui.UI,
+	icon: dui.Icon,
+	label: string,
+	size: f32,
+	key: u64 = 0,
+	loc := #caller_location,
+) -> bool {
+	style := ui.styles.button
+	style.sizes[.Icon] = {size, 0}
+	style.icon_size = size * 0.5
+	style.radius = 5
+	return dui.icon_button(ui, icon, label, {key = key, style = &style}, loc).clicked
+}
+
 side_pad :: proc(s: ^State) -> f32 {
 	return s.narrow ? 12 : 24
 }
@@ -123,51 +109,14 @@ plural :: proc(n: int, word: string) -> string {
 	return fmt.tprintf("%d %s%s", n, word, n == 1 ? "" : "s")
 }
 
-handle_shortcuts :: proc(ui: ^dui.Context, s: ^State) {
-	cmd := dui.primary_mod(ui)
-	if dui.shortcut(ui, {cmd}, .N) {
-		new_thread(s, s.selected.project)
-	}
-	if dui.shortcut(ui, {cmd}, .B) {
-		s.sidebar_open = !s.sidebar_open
-	}
-	if dui.shortcut(ui, {cmd}, .D) {
-		s.diff_open = !s.diff_open
-	}
-	if dui.shortcut(ui, {cmd}, .K) {
-		s.sidebar_open = true
-		if s.search_id != 0 {
-			dui.focus(ui, s.search_id)
-		}
-	}
-	if s.focus_composer && s.composer_id != 0 {
-		dui.focus(ui, s.composer_id)
-		s.focus_composer = false
-	}
-	if ui.focus == 0 && s.composer_id != 0 {
-		for event in ui.events {
-			if event.kind == .Text && !event.handled {
-				dui.focus(ui, s.composer_id)
-				break
-			}
-		}
-	}
+// The shortcut of a command for display, "" when it has none.
+shortcut_label :: proc(s: ^State, command: keys.Command) -> string {
+	chords := keys.effective(&s.keymap, command)
+	if len(chords) == 0 do return ""
+	return keys.chord_display(chords[0])
 }
 
-update_sims :: proc(ui: ^dui.Context, s: ^State) {
-	for p in s.projects {
-		for t in p.threads {
-			at := update_sim(s, t, ui.time)
-			if at > 0 && at <= ui.time {
-				ui.dirty = true
-			} else if at > 0 {
-				dui.wake(ui, at)
-			}
-		}
-	}
-}
-
-draw_toast :: proc(ui: ^dui.Context, s: ^State) {
+draw_toast :: proc(ui: ^dui.UI, s: ^State) {
 	age := ui.time - s.toast_at
 	visible := len(s.toast) > 0 && age < 2.6
 	if visible {
@@ -196,62 +145,125 @@ draw_toast :: proc(ui: ^dui.Context, s: ^State) {
 				role = .Group,
 			},
 		) {
-			glyph(ui, .Dot, 12, C_GREEN)
+			glyph(ui, .Dot, 12, C_ACCENT)
 			dui.text(ui, s.toast, {size = 13, nowrap = true})
 		}
 	}
 }
 
-app :: proc(ui: ^dui.Context, s: ^State) {
+// Timers: keybindings.json changes, idle sessions, snoozed threads waking up.
+housekeeping :: proc(ui: ^dui.UI, s: ^State) {
+	if ui.time - s.keymap_checked >= KEYMAP_CHECK || s.keymap_checked == 0 {
+		s.keymap_checked = ui.time
+		if s.keymap_path != "" && keys.reload(&s.keymap, s.keymap_path) {
+			for problem in s.keymap.problems do fmt.eprintln("keybindings:", problem)
+			if len(s.keymap.problems) > 0 do toast(ui, s, s.keymap.problems[0])
+		}
+		agent.reap(REAP_AFTER)
+	}
+	dui.wake(ui, s.keymap_checked + KEYMAP_CHECK)
+
+	now := db.now_unix()
+	for t in s.threads {
+		until := t.snoozed_until.? or_continue
+		if until > now do dui.wake(ui, ui.time + f64(until - now) + 0.5)
+	}
+}
+
+focus_composer :: proc(ui: ^dui.UI, s: ^State) {
+	if s.composer_id == 0 do return
+	if s.focus_composer {
+		dui.focus(ui, s.composer_id)
+		s.focus_composer = false
+	}
+	if ui.focus == 0 && !s.settings_open {
+		for event in ui.events {
+			if event.kind == .Text && !event.handled {
+				dui.focus(ui, s.composer_id)
+				break
+			}
+		}
+	}
+}
+
+app :: proc(ui: ^dui.UI, s: ^State) {
+	if !s.agent_ready {
+		agent.init(ui.host.wake, ui.host.user)
+		s.agent_ready = true
+	}
+	take_picked_folder(ui, s)
+	apply_agent_events(ui, s)
+	refresh(s)
+	housekeeping(ui, s)
+
 	narrow := ui.size.x < NARROW_W
 	if narrow != s.narrow {
 		s.narrow = narrow
 		s.sidebar_open = !narrow
-		s.diff_open = false
 	}
-	update_sims(ui, s)
-	handle_shortcuts(ui, s)
+	settings_record_keys(ui, s)
+	dispatch_keys(ui, s)
+	focus_composer(ui, s)
 
 	if dui.row(ui, {width = dui.grow(), height = dui.grow(), fill = C_BG}) {
 		if !narrow {
 			draw_sidebar(ui, s)
 		}
-		if !narrow || !s.diff_open {
-			if dui.column(ui, {width = dui.grow(), height = dui.grow(), clip = true}) {
-				draw_header(ui, s, s.selected)
-				draw_timeline(ui, s, s.selected)
-				draw_composer(ui, s, s.selected)
-				draw_toast(ui, s)
-			}
+		if dui.column(ui, {width = dui.grow(), height = dui.grow(), clip = true}) {
+			draw_header(ui, s)
+			draw_timeline(ui, s)
+			draw_composer(ui, s)
+			draw_toast(ui, s)
 		}
-		draw_diff_panel(ui, s, s.selected)
 		if narrow {
 			draw_sidebar_overlay(ui, s)
 		}
 	}
+	draw_settings(ui, s)
 }
 
-state_init :: proc(state: ^State) {
-	state.sidebar_w = 268
-	state.sidebar_open = true
-	state.full_access = true
-	data_init(state)
-	state.focus_composer = true
+state_init :: proc(s: ^State) {
+	s.sidebar_open = true
+	s.sidebar.width = 268
+	s.focus_composer = true
+	prefs_load(s)
+
+	s.keymap_path = config.keybindings_path()
+	problems: []string
+	s.keymap, problems = keys.load(s.keymap_path)
+	for problem in problems do fmt.eprintln("keybindings:", problem)
+
+	lists_reload(s)
+	order := thread_order(s)
+	if len(order) > 0 {
+		s.selected = order[0]
+		composer_load(s)
+	} else if len(s.projects) > 0 {
+		s.new_project = s.projects[0].id
+	}
 }
 
 main :: proc() {
+	config.init()
+	if err := db.open(); err != nil {
+		fmt.eprintfln("Can't open the database %s: %v %s", config.db_path(), err, db.error_message())
+		os.exit(1)
+	}
+
 	state: State
 	state_init(&state)
 
-	config := dui.Config {
+	dui_config := dui.Config {
 		title     = "T3 Code",
 		size      = {1400, 900},
 		styles    = t3_styles(),
 		font      = "assets/fonts/ui.ttf",
 		font_mono = "assets/fonts/mono.ttf",
 	}
+	code := dui.run(dui_config, app, &state)
 
-	if code := dui.run(config, app, &state); code != 0 {
-		os.exit(code)
-	}
+	composer_save(&state)
+	agent.shutdown()
+	db_ok(db.close(), "close")
+	if code != 0 do os.exit(code)
 }

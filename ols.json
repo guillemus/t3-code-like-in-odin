@@ -5,7 +5,10 @@
 	"enable_document_symbols": true,
 	"enable_hover": true,
 	"enable_snippets": true,
-	"collections": [{ "name": "libs", "path": "libs" }],
+	"collections": [
+		{ "name": "libs", "path": "libs" },
+		{ "name": "app", "path": "src" }
+	],
 	"profile": "default",
 	"profiles": [{ "name": "default", "checker_path": ["src"] }]
 }

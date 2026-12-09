@@ -1,8 +1,15 @@
 [tools]
 odin = "dev-2026-11a"
 
+# Variables the app reads:
+#
+#   T3_DB          the database; without it, tmp/dev.db for a binary in a checkout's build/,
+#                  else ~/Library/Application Support/FastT3Code/main.db. keybindings.json
+#                  lives next to it.
+#   T3_CLAUDE      the claude binary to start, "claude" on PATH by default (tests point it at a fake)
 [env]
-COLLECTIONS = "-collection:libs={{config_root}}/libs"
+COLLECTIONS = "-collection:libs={{config_root}}/libs -collection:app={{config_root}}/src"
+T3_DB = "{{ get_env(name='T3_DB', default=config_root ~ '/tmp/dev.db') }}"
 
 [tasks.build]
 description = "Build the optimized app into build/t3"
@@ -10,21 +17,32 @@ run = "mkdir -p build && odin build src $COLLECTIONS -out:build/t3 -o:speed"
 
 [tasks."build:dev"]
 description = "Build unoptimized into build/t3-dev"
-run = "mkdir -p build && odin build src $COLLECTIONS -out:build/t3-dev -o:none -debug"
+run = "mkdir -p build && odin build src $COLLECTIONS -out:build/t3-dev -o:none -debug -define:DUI_TEST=true"
 
 [tasks.dev]
-description = "Build unoptimized and open the app"
+description = "Build unoptimized and open the app on tmp/dev.db"
 depends = ["build:dev"]
-run = "./build/t3-dev"
+run = "mkdir -p tmp && ./build/t3-dev"
 
 [tasks."dev:fast"]
-description = "Build optimized and open the app"
+description = "Build optimized and open the app on tmp/dev.db"
 depends = ["build"]
-run = "./build/t3"
+run = "mkdir -p tmp && ./build/t3"
 
 [tasks.check]
-description = "Type-check the app"
-run = "odin check src $COLLECTIONS -vet-unused -vet-using-stmt -strict-style"
+description = "Type-check the app and the Nu scripts"
+run = [
+  "odin check src $COLLECTIONS -vet-unused -vet-using-stmt -strict-style",
+  "nu --no-config-file -c 'for f in (glob **/*.nu --exclude [build/** tmp/** libs/** .claude/**]) { nu-check --debug $f | ignore }'",
+]
+
+[tasks.test]
+description = "Run the tests of db, keys and agent"
+run = [
+  "odin test src/db $COLLECTIONS -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_TRACK_MEMORY=false",
+  "odin test src/keys $COLLECTIONS -define:ODIN_TEST_TRACK_MEMORY=false",
+  "odin test src/agent $COLLECTIONS -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_TRACK_MEMORY=false",
+]
 
 [tasks."libs:sync"]
 description = "Build local checkouts of dependencies (all, or the ones named) and copy them into libs/"

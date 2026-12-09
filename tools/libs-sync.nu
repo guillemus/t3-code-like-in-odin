@@ -1,25 +1,30 @@
 #!/usr/bin/env nu
 # Builds local checkouts of our dependencies and copies them into libs/.
 # To add one, add an entry to `deps`: where its checkout lives (an env var overrides it),
-# how to build it, and which of its folders becomes libs/<name>.
+# how to build it (empty: nothing to build), and which of its folders becomes libs/<name>.
 
 const repo = path self ..
 
 const deps = {
     dui: { env: DUI_DIR, dir: "projects/dui", build: [mise run dist], out: "build/dist/dui" }
+    dsql: { env: DSQL_DIR, dir: "projects/dsql", build: [], out: "dsql" }
+    claude: { env: DCLAUDE_DIR, dir: "projects/dclaude", build: [], out: "claude" }
 }
 
 def sync [name: string] {
     let dep = $deps | get $name
     let src = $env | get -o $dep.env | default ($env.HOME | path join $dep.dir)
     cd $src
-    run-external ...$dep.build
+    if ($dep.build | is-not-empty) { run-external ...$dep.build }
     let rev = ^git rev-parse --short HEAD | str trim
     let dirty = ^git status --porcelain | str trim | is-not-empty
     let version = if $dirty { $"($rev)-dirty" } else { $rev }
 
     let target = $repo | path join libs $name
-    ^rsync -a --delete $"($src | path join $dep.out)/" $"($target)/"
+    ^rsync -a --delete --exclude '*_test.odin' $"($src | path join $dep.out)/" $"($target)/"
+    # Its debug map points at dui's build cache, so dsymutil warns on every -debug build once that cache changes.
+    let archive = $target | path join libdui.a
+    if ($archive | path exists) { ^strip -S $archive }
     $"($version)\n" | save -f ($target | path join VERSION)
     print $"synced ($name) ($version) into libs/($name)"
 }

@@ -1,5 +1,4 @@
 #+build !js
-#+private
 package dui
 
 import "core:mem"
@@ -11,6 +10,7 @@ Instance_Kind :: enum u8 {
 	Vector     = 3,
 	Color      = 4,
 	Color_Cell = 5,
+	Layer      = 6,
 }
 
 Instance_Fill :: enum u8 {
@@ -18,6 +18,8 @@ Instance_Fill :: enum u8 {
 	Solid    = 1,
 	Gradient = 2,
 	Image    = 3,
+	// A paint record in the bands storage (gpu.wgsl css_paint), its offset in color0's bytes.
+	Paint    = 4,
 }
 
 Stroke_Align :: enum u8 {
@@ -28,22 +30,25 @@ Stroke_Align :: enum u8 {
 }
 
 Instance :: struct {
-	rect:       [4]f32,
-	radii:      [4]f32,
-	clip:       [4]f32,
-	clip_radii: [4]f32,
-	uv:         [4]f32,
-	color0:     Color,
-	color1:     Color,
-	params:     [4]f32,
-	meta:       [4]u8,
-	extra:      [2]u16,
-	xform:      Mat2,
-	clip_xform: Mat2,
-	outer:      [4]f32,
+	rect:         [4]f32,
+	radii:        [4]f32,
+	clip:         [4]f32,
+	clip_radii:   [4]f32,
+	uv:           [4]f32,
+	color0:       Color,
+	color1:       Color,
+	params:       [4]f32,
+	meta:         [4]u8,
+	extra:        [2]u16,
+	xform:        Mat2,
+	clip_xform:   Mat2,
+	outer:        [4]f32,
+	// Vertical corner radii for elliptical corners; 0 takes the radius from radii.
+	radii_y:      [4]f32,
+	clip_radii_y: [4]f32,
 }
 
-#assert(size_of(Instance) == 160)
+#assert(size_of(Instance) == 192)
 
 Mat2 :: [4]f32
 
@@ -60,6 +65,11 @@ Draw_Command :: struct {
 	first, count: int,
 	textures:     [TEX_SLOTS]u32,
 	used:         int,
+	layer:        i32,
+	layer_rect:   [4]f32,
+	// With backdrop (a layer depth + 1), copies the target's pixels under layer_rect into that
+	// layer's texture from its origin, for blend modes and backdrop filters to read.
+	backdrop:     i32,
 }
 
 Batch :: struct {
@@ -126,6 +136,29 @@ batch_close :: proc(batch: ^Batch) {
 	}
 }
 
+// Rotated content: the bitmap atlases are axis-aligned, so text draws from glyph curves.
+batch_rotated :: #force_inline proc(batch: ^Batch) -> bool {
+	return batch.space.xform != MAT2_IDENTITY
+}
+
+// Marks where a layer opens (depth + 1, its device rect) or closes (-1) between draws.
+batch_layer :: proc(batch: ^Batch, layer: i32, rect: [4]f32 = {}) {
+	batch_close(batch)
+	append(
+		&batch.commands,
+		Draw_Command{first = len(batch.instances), layer = layer, layer_rect = rect},
+	)
+}
+
+batch_backdrop :: proc(batch: ^Batch, depth: int, rect: [4]f32) {
+	batch_close(batch)
+	append(
+		&batch.commands,
+		Draw_Command{first = len(batch.instances), backdrop = i32(depth + 1), layer_rect = rect},
+	)
+}
+
+@(private)
 batch_flush :: proc(renderer: ^Renderer, target: ^Target) {
 	batch := &renderer.batch
 	batch_close(batch)
@@ -137,14 +170,9 @@ batch_flush :: proc(renderer: ^Renderer, target: ^Target) {
 	}
 
 	instance_bytes := len(batch.instances) * size_of(Instance)
-	gpu_pass_begin(renderer, target, raw_data(batch.instances), instance_bytes)
-	batch_draw(renderer)
-	batch_begin(batch)
-}
-
-batch_draw :: proc(renderer: ^Renderer) {
-	for &command in renderer.batch.commands {
-		gpu_draw(renderer, i32(command.first), i32(command.count), &command.textures[0], i32(command.used))
+	if gpu_pass_begin(renderer, target, raw_data(batch.instances), instance_bytes) {
+		gpu_commands(renderer, batch.commands[:])
+		gpu_pass_end(renderer)
 	}
-	gpu_pass_end(renderer)
+	batch_begin(batch)
 }
