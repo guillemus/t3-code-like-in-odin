@@ -9,7 +9,7 @@ The UI uses [dui](https://github.com/guillemus/dui), vendored in `libs/dui`. Nee
 ```sh
 mise run libs:sync  # build ~/projects/dui (or $DUI_DIR) and copy it into libs/dui
 mise run dev        # build unoptimized and open the app
-mise run run        # build optimized and open the app
+mise run dev:fast   # build optimized and open the app
 ```
 
 Import dui as `import "libs:dui"`. Change dui in its own repo, then run `mise run libs:sync`.

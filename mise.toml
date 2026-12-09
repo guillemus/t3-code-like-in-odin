@@ -12,15 +12,15 @@ run = "mkdir -p build && odin build src $COLLECTIONS -out:build/t3 -o:speed"
 description = "Build unoptimized into build/t3-dev"
 run = "mkdir -p build && odin build src $COLLECTIONS -out:build/t3-dev -o:none -debug"
 
-[tasks.run]
-description = "Build optimized and open the app"
-depends = ["build"]
-run = "./build/t3"
-
 [tasks.dev]
 description = "Build unoptimized and open the app"
 depends = ["build:dev"]
 run = "./build/t3-dev"
+
+[tasks."dev:fast"]
+description = "Build optimized and open the app"
+depends = ["build"]
+run = "./build/t3"
 
 [tasks.check]
 description = "Type-check the app"
@@ -33,3 +33,7 @@ run = "tools/libs-sync.nu {{arg(name='names', var=true, default='')}}"
 [tasks.format]
 description = "Format the Odin sources"
 run = "odinfmt -w src >/dev/null"
+
+[tasks.clean]
+description = "Remove build/"
+run = "rm -rf build"
